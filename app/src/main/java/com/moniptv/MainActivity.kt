@@ -13,7 +13,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -49,6 +51,20 @@ import java.net.URL
 data class Item(val n: String, val i: String?, val c: String, val u: String? = null, val sid: Int? = null)
 data class Cat(val id: String, val name: String)
 class Data(val items: List<List<Item>>, val cats: List<List<Cat>>, val cred: Triple<String, String, String>?)
+
+class HomeState {
+    var tab by mutableIntStateOf(0)
+    var inSection by mutableStateOf(false)
+    var cat by mutableStateOf("")
+    var q by mutableStateOf("")
+    var liveUrl by mutableStateOf<String?>(null)
+    var fs by mutableStateOf(false)
+    var fsLive by mutableStateOf(false)
+    var grid by mutableStateOf(LazyGridState())
+    var live by mutableStateOf(LazyListState())
+    var cats by mutableStateOf(LazyListState())
+    fun resetScroll() { grid = LazyGridState(); live = LazyListState() }
+}
 
 suspend fun http(u: String): String = withContext(Dispatchers.IO) {
     val c = URL(u).openConnection() as HttpURLConnection
@@ -130,7 +146,6 @@ fun App() {
     val sp = remember { ctx.getSharedPreferences("iptv", 0) }
     val sc = rememberCoroutineScope()
     var data by remember { mutableStateOf<Data?>(null) }
-    var play by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var mode by remember { mutableStateOf(sp.getString("mode", "x")!!) }
@@ -139,6 +154,15 @@ fun App() {
     var pwd by remember { mutableStateOf(sp.getString("pwd", "")!!) }
     var murl by remember { mutableStateOf(sp.getString("m3u", "")!!) }
     val pill = RoundedCornerShape(50)
+    val hs = remember { HomeState() }
+    val ex = remember {
+        val f = DefaultHttpDataSource.Factory().setUserAgent("VLC/3.0.18").setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(20000).setReadTimeoutMs(30000)
+        ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(f)).build()
+    }
+    DisposableEffect(Unit) { onDispose { ex.release() } }
+
+    fun start(u: String) { ex.setMediaItem(MediaItem.fromUri(u)); ex.prepare(); ex.playWhenReady = true }
+    fun stop() { ex.stop(); ex.clearMediaItems() }
 
     fun connect(uri: Uri? = null) {
         sc.launch {
@@ -154,10 +178,19 @@ fun App() {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { if (it != null) { mode = "m"; connect(it) } }
     LaunchedEffect(Unit) { if (mode == "x" && srv.isNotEmpty() && usr.isNotEmpty()) connect() else if (mode == "m" && murl.isNotEmpty()) connect() }
 
-    val p = play; val d = data
+    val d = data
     when {
-        p != null -> Player(p) { play = null }
-        d != null -> Home(d, { play = it }) { data = null }
+        d != null -> if (hs.fs) {
+            FullPlayer(ex) { hs.fs = false; if (!hs.fsLive) stop() }
+        } else {
+            Home(
+                d, hs, ex,
+                onLive = { u -> if (hs.liveUrl == u) { hs.fsLive = true; hs.fs = true } else { hs.liveUrl = u; start(u) } },
+                onVod = { u -> hs.fsLive = false; hs.fs = true; start(u) },
+                onStop = { hs.liveUrl = null; stop() },
+                out = { hs.liveUrl = null; hs.inSection = false; stop(); data = null }
+            )
+        }
         else -> Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
             Row { Text("Mon", fontSize = 36.sp); Text("IPTV", fontSize = 36.sp, color = MaterialTheme.colorScheme.primary) }
             Spacer(Modifier.height(16.dp))
@@ -207,29 +240,51 @@ fun MenuCard(label: String, tv: Boolean, modifier: Modifier = Modifier, click: (
 }
 
 @Composable
-fun Home(d: Data, onPlay: (String) -> Unit, out: () -> Unit) {
+fun ChannelRow(it: Item, playing: Boolean, tv: Boolean, click: () -> Unit) {
+    val sh = RoundedCornerShape(8.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp).tv(sh).clip(sh)
+            .background(if (playing) Color(0xFF2A1215) else Color(0xFF161A26))
+            .clickable(onClick = click).padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AsyncImage(model = it.i, contentDescription = null, modifier = Modifier.size(if (tv) 56.dp else 40.dp), contentScale = ContentScale.Fit)
+        Spacer(Modifier.width(10.dp))
+        Text(
+            it.n, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = if (tv) 17.sp else 13.sp,
+            color = if (playing) MaterialTheme.colorScheme.primary else Color.White
+        )
+    }
+}
+
+@Composable
+fun Home(
+    d: Data, hs: HomeState, ex: ExoPlayer,
+    onLive: (String) -> Unit, onVod: (String) -> Unit, onStop: () -> Unit, out: () -> Unit
+) {
     val ctx = LocalContext.current
     val tv = remember { isTv(ctx) }
     val pill = RoundedCornerShape(50)
-    var tab by remember { mutableIntStateOf(0) }
-    var inSection by remember { mutableStateOf(false) }
-    var cat by remember { mutableStateOf("") }
-    var q by remember { mutableStateOf("") }
     var eps by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
     val sc = rememberCoroutineScope()
-    val list = remember(tab, cat, q) { d.items[tab].filter { (cat.isEmpty() || it.c == cat) && (q.isEmpty() || it.n.contains(q, true)) } }
+    val tab = hs.tab
+    val list = remember(tab, hs.cat, hs.q) { d.items[tab].filter { (hs.cat.isEmpty() || it.c == hs.cat) && (hs.q.isEmpty() || it.n.contains(hs.q, true)) } }
     val names = listOf("Direct", "Films", "Séries")
     val labels = listOf("📺 Direct", "🎬 Films", "🍿 Séries")
     val fs = if (tv) 16 else 13
 
-    BackHandler(enabled = inSection) { inSection = false; cat = ""; q = "" }
+    fun leave() {
+        if (hs.liveUrl != null) onStop()
+        hs.inSection = false; hs.cat = ""; hs.q = ""
+    }
+    BackHandler(enabled = hs.inSection) { leave() }
 
-    if (!inSection) {
+    if (!hs.inSection) {
         val fr = remember { FocusRequester() }
         LaunchedEffect(Unit) { try { fr.requestFocus() } catch (e: Exception) { } }
         val card: @Composable (Int) -> Unit = { i ->
             MenuCard(labels[i], tv, if (i == 0) Modifier.focusRequester(fr) else Modifier) {
-                tab = i; cat = ""; q = ""; inSection = true
+                hs.tab = i; hs.cat = ""; hs.q = ""; hs.resetScroll(); hs.cats = LazyListState(); hs.inSection = true
             }
         }
         Column(
@@ -247,34 +302,57 @@ fun Home(d: Data, onPlay: (String) -> Unit, out: () -> Unit) {
         Row(Modifier.fillMaxSize()) {
             Column(Modifier.width(if (tv) 260.dp else 150.dp).fillMaxHeight().background(Color(0xFF10131D)).padding(8.dp)) {
                 Button(
-                    onClick = { inSection = false; cat = ""; q = "" }, modifier = Modifier.fillMaxWidth().tv(pill),
+                    onClick = { leave() }, modifier = Modifier.fillMaxWidth().tv(pill),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = Color.White)
                 ) { Text("◀ Menu", maxLines = 1) }
                 Spacer(Modifier.height(10.dp))
                 Text(names[tab].uppercase(), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp))
                 Text("CATÉGORIES", fontSize = 11.sp, color = Color(0xFF8B90A3), modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 4.dp))
-                LazyColumn(Modifier.weight(1f)) {
-                    item { CatRow("Toutes", cat.isEmpty(), fs) { cat = "" } }
-                    items(d.cats[tab]) { c -> CatRow(c.name, cat == c.id, fs) { cat = c.id } }
+                LazyColumn(Modifier.weight(1f), state = hs.cats) {
+                    item { CatRow("Toutes", hs.cat.isEmpty(), fs) { hs.cat = ""; hs.resetScroll() } }
+                    items(d.cats[tab]) { c -> CatRow(c.name, hs.cat == c.id, fs) { hs.cat = c.id; hs.resetScroll() } }
                 }
             }
             Column(Modifier.weight(1f).fillMaxHeight()) {
-                OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(8.dp), placeholder = { Text("Rechercher…") }, singleLine = true)
-                LazyVerticalGrid(
-                    GridCells.Adaptive(if (tv) (if (tab == 0) 200.dp else 150.dp) else 90.dp),
-                    Modifier.fillMaxSize(), contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(list) { it ->
-                        Column(Modifier.tv().clickable {
-                            if (it.u != null) onPlay(it.u)
-                            else it.sid?.let { s -> sc.launch { eps = try { episodes(d.cred!!, s) } catch (e: Exception) { emptyList() } } }
-                        }) {
-                            AsyncImage(
-                                model = it.i, contentDescription = null,
-                                modifier = Modifier.fillMaxWidth().aspectRatio(if (tab == 0) 1.6f else 0.67f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF161A26)),
-                                contentScale = if (tab == 0) ContentScale.Fit else ContentScale.Crop
-                            )
-                            Text(it.n, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = if (tv) 15.sp else 11.sp, modifier = Modifier.padding(top = 4.dp))
+                val lu = hs.liveUrl
+                if (tab == 0 && lu != null) {
+                    val psh = RoundedCornerShape(8.dp)
+                    Box(
+                        Modifier.fillMaxWidth(if (tv) 0.4f else 1f).padding(8.dp).aspectRatio(16 / 9f).clip(psh).background(Color.Black)
+                    ) {
+                        AndroidView({
+                            PlayerView(it).apply { player = ex; useController = false; isFocusable = false; keepScreenOn = true }
+                        }, Modifier.fillMaxSize())
+                        Box(Modifier.fillMaxSize().tv(psh).clickable { hs.fsLive = true; hs.fs = true })
+                    }
+                }
+                OutlinedTextField(
+                    hs.q, { hs.q = it; hs.resetScroll() }, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                    placeholder = { Text("Rechercher…") }, singleLine = true
+                )
+                if (tab == 0) {
+                    LazyColumn(Modifier.fillMaxSize(), state = hs.live, contentPadding = PaddingValues(8.dp)) {
+                        items(list) { it ->
+                            ChannelRow(it, it.u != null && it.u == hs.liveUrl, tv) { it.u?.let { u -> onLive(u) } }
+                        }
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        GridCells.Adaptive(if (tv) 150.dp else 90.dp), Modifier.fillMaxSize(), state = hs.grid,
+                        contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(list) { it ->
+                            Column(Modifier.tv().clickable {
+                                if (it.u != null) onVod(it.u)
+                                else it.sid?.let { s -> sc.launch { eps = try { episodes(d.cred!!, s) } catch (e: Exception) { emptyList() } } }
+                            }) {
+                                AsyncImage(
+                                    model = it.i, contentDescription = null,
+                                    modifier = Modifier.fillMaxWidth().aspectRatio(0.67f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF161A26)),
+                                    contentScale = ContentScale.Crop
+                                )
+                                Text(it.n, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = if (tv) 15.sp else 11.sp, modifier = Modifier.padding(top = 4.dp))
+                            }
                         }
                     }
                 }
@@ -289,27 +367,21 @@ fun Home(d: Data, onPlay: (String) -> Unit, out: () -> Unit) {
             title = { Text("Épisodes") },
             text = {
                 if (e.isEmpty()) Text("Aucun épisode trouvé")
-                else LazyColumn { items(e) { (t, u) -> Text(t, Modifier.fillMaxWidth().tv().clickable { eps = null; onPlay(u) }.padding(12.dp), fontSize = 14.sp) } }
+                else LazyColumn { items(e) { (t, u) -> Text(t, Modifier.fillMaxWidth().tv().clickable { eps = null; onVod(u) }.padding(12.dp), fontSize = 14.sp) } }
             }
         )
     }
 }
 
 @Composable
-fun Player(url: String, close: () -> Unit) {
+fun FullPlayer(ex: ExoPlayer, onBack: () -> Unit) {
     val ctx = LocalContext.current
-    val ex = remember {
-        val f = DefaultHttpDataSource.Factory().setUserAgent("VLC/3.0.18").setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(20000).setReadTimeoutMs(30000)
-        ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(f)).build().apply {
-            setMediaItem(MediaItem.fromUri(url)); prepare(); playWhenReady = true
-        }
-    }
     DisposableEffect(Unit) {
         val a = ctx as? Activity
         a?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        onDispose { ex.release(); a?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+        onDispose { a?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
-    BackHandler(onBack = close)
+    BackHandler(onBack = onBack)
     AndroidView({
         PlayerView(it).apply {
             player = ex; keepScreenOn = true
