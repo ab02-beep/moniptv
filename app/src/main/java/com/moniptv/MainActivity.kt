@@ -24,9 +24,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -183,35 +186,47 @@ fun App() {
 }
 
 @Composable
+fun CatRow(name: String, on: Boolean, click: () -> Unit) {
+    val sh = RoundedCornerShape(8.dp)
+    Text(
+        name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp,
+        color = if (on) Color.White else Color(0xFFB0B5C8),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).tv(sh).clip(sh)
+            .background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent)
+            .clickable(onClick = click).padding(horizontal = 12.dp, vertical = 10.dp)
+    )
+}
+
+@Composable
+fun MenuCard(label: String, modifier: Modifier = Modifier, click: () -> Unit) {
+    val sh = RoundedCornerShape(16.dp)
+    Box(
+        modifier.size(width = 220.dp, height = 140.dp).tv(sh).clip(sh)
+            .background(MaterialTheme.colorScheme.surface).clickable(onClick = click),
+        contentAlignment = Alignment.Center
+    ) { Text(label, fontSize = 26.sp, fontWeight = FontWeight.Bold) }
+}
+
+@Composable
 fun Home(d: Data, onPlay: (String) -> Unit, out: () -> Unit) {
     val ctx = LocalContext.current
     val tv = remember { isTv(ctx) }
     val pill = RoundedCornerShape(50)
     var tab by remember { mutableIntStateOf(0) }
+    var inSection by remember { mutableStateOf(false) }
     var cat by remember { mutableStateOf("") }
     var q by remember { mutableStateOf("") }
     var eps by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
     val sc = rememberCoroutineScope()
     val list = remember(tab, cat, q) { d.items[tab].filter { (cat.isEmpty() || it.c == cat) && (q.isEmpty() || it.n.contains(q, true)) } }
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            listOf("Direct", "Films", "Séries").forEachIndexed { i, t ->
-                Button(
-                    onClick = { tab = i; cat = "" }, modifier = Modifier.weight(1f).tv(pill),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (tab == i) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface, contentColor = Color.White)
-                ) { Text(t, maxLines = 1) }
-            }
-            TextButton(out, Modifier.tv(pill)) { Text("Quitter") }
-        }
-        OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 8.dp), placeholder = { Text("Rechercher…") }, singleLine = true)
-        LazyRow(Modifier.padding(vertical = 6.dp), contentPadding = PaddingValues(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(d.cats[tab]) { c ->
-                FilterChip(selected = cat == c.id, onClick = { cat = if (cat == c.id) "" else c.id }, label = { Text(c.name, maxLines = 1) }, modifier = Modifier.tv(RoundedCornerShape(8.dp)))
-            }
-        }
+    val names = listOf("Direct", "Films", "Séries")
+
+    BackHandler(enabled = tv && inSection) { inSection = false; cat = ""; q = "" }
+
+    val grid: @Composable (Modifier) -> Unit = { m ->
         LazyVerticalGrid(
-            GridCells.Adaptive(if (tv) (if (tab == 0) 220.dp else 170.dp) else (if (tab == 0) 150.dp else 115.dp)),
-            contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)
+            GridCells.Adaptive(if (tv) (if (tab == 0) 200.dp else 150.dp) else (if (tab == 0) 150.dp else 115.dp)),
+            m, contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(list) { it ->
                 Column(Modifier.tv().clickable {
@@ -223,11 +238,69 @@ fun Home(d: Data, onPlay: (String) -> Unit, out: () -> Unit) {
                         modifier = Modifier.fillMaxWidth().aspectRatio(if (tab == 0) 1.6f else 0.67f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF161A26)),
                         contentScale = if (tab == 0) ContentScale.Fit else ContentScale.Crop
                     )
-                    Text(it.n, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(top = 4.dp))
+                    Text(it.n, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = if (tv) 15.sp else 12.sp, modifier = Modifier.padding(top = 4.dp))
                 }
             }
         }
     }
+
+    if (tv && !inSection) {
+        val fr = remember { FocusRequester() }
+        LaunchedEffect(Unit) { try { fr.requestFocus() } catch (e: Exception) { } }
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Row { Text("Mon", fontSize = 44.sp, fontWeight = FontWeight.Bold); Text("IPTV", fontSize = 44.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary) }
+            Spacer(Modifier.height(32.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                names.forEachIndexed { i, t ->
+                    MenuCard(listOf("📺 Direct", "🎬 Films", "🍿 Séries")[i], if (i == 0) Modifier.focusRequester(fr) else Modifier) {
+                        tab = i; cat = ""; q = ""; inSection = true
+                    }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+            TextButton(out, Modifier.tv(pill)) { Text("Quitter") }
+        }
+    } else if (tv) {
+        Row(Modifier.fillMaxSize()) {
+            Column(Modifier.width(260.dp).fillMaxHeight().background(Color(0xFF10131D)).padding(10.dp)) {
+                Button(
+                    onClick = { inSection = false; cat = ""; q = "" }, modifier = Modifier.fillMaxWidth().tv(pill),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = Color.White)
+                ) { Text("◀ Menu") }
+                Spacer(Modifier.height(10.dp))
+                Text(names[tab].uppercase(), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp))
+                Text("CATÉGORIES", fontSize = 12.sp, color = Color(0xFF8B90A3), modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 4.dp))
+                LazyColumn(Modifier.weight(1f)) {
+                    item { CatRow("Toutes", cat.isEmpty()) { cat = "" } }
+                    items(d.cats[tab]) { c -> CatRow(c.name, cat == c.id) { cat = c.id } }
+                }
+            }
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(8.dp), placeholder = { Text("Rechercher…") }, singleLine = true)
+                grid(Modifier.fillMaxSize())
+            }
+        }
+    } else {
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                names.forEachIndexed { i, t ->
+                    Button(
+                        onClick = { tab = i; cat = "" }, modifier = Modifier.weight(1f).tv(pill),
+                        colors = ButtonDefaults.buttonColors(containerColor = if (tab == i) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface, contentColor = Color.White)
+                    ) { Text(t, maxLines = 1) }
+                }
+                TextButton(out, Modifier.tv(pill)) { Text("Quitter") }
+            }
+            OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 8.dp), placeholder = { Text("Rechercher…") }, singleLine = true)
+            LazyRow(Modifier.padding(vertical = 6.dp), contentPadding = PaddingValues(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(d.cats[tab]) { c ->
+                    FilterChip(selected = cat == c.id, onClick = { cat = if (cat == c.id) "" else c.id }, label = { Text(c.name, maxLines = 1) }, modifier = Modifier.tv(RoundedCornerShape(8.dp)))
+                }
+            }
+            grid(Modifier.fillMaxSize())
+        }
+    }
+
     eps?.let { e ->
         AlertDialog(
             onDismissRequest = { eps = null },
