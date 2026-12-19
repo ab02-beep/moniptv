@@ -136,6 +136,7 @@ fun App() {
     var usr by remember { mutableStateOf(sp.getString("usr", "")!!) }
     var pwd by remember { mutableStateOf(sp.getString("pwd", "")!!) }
     var murl by remember { mutableStateOf(sp.getString("m3u", "")!!) }
+    val pill = RoundedCornerShape(50)
 
     fun connect(uri: Uri? = null) {
         sc.launch {
@@ -160,7 +161,7 @@ fun App() {
             Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for ((k, t) in listOf("x" to "Xtream Codes", "m" to "M3U")) Button(
-                    onClick = { mode = k }, modifier = Modifier.weight(1f),
+                    onClick = { mode = k }, modifier = Modifier.weight(1f).tv(pill),
                     colors = ButtonDefaults.buttonColors(containerColor = if (mode == k) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface, contentColor = Color.White)
                 ) { Text(t) }
             }
@@ -171,10 +172,10 @@ fun App() {
                 OutlinedTextField(pwd, { pwd = it }, Modifier.fillMaxWidth(), label = { Text("Mot de passe") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
             } else {
                 OutlinedTextField(murl, { murl = it }, Modifier.fillMaxWidth(), label = { Text("URL de la liste M3U") }, singleLine = true)
-                TextButton({ pick.launch("*/*") }) { Text("…ou choisir un fichier M3U") }
+                TextButton({ pick.launch("*/*") }, Modifier.tv(pill)) { Text("…ou choisir un fichier M3U") }
             }
             Spacer(Modifier.height(12.dp))
-            Button({ connect() }, Modifier.fillMaxWidth(), enabled = !busy) { Text(if (busy) "Chargement…" else "Se connecter") }
+            Button({ connect() }, Modifier.fillMaxWidth().tv(pill), enabled = !busy) { Text(if (busy) "Chargement…" else "Se connecter") }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
             if (err.isNotEmpty()) Text(err, color = Color(0xFFFF6B6B), modifier = Modifier.padding(top = 8.dp))
         }
@@ -183,6 +184,9 @@ fun App() {
 
 @Composable
 fun Home(d: Data, onPlay: (String) -> Unit, out: () -> Unit) {
+    val ctx = LocalContext.current
+    val tv = remember { isTv(ctx) }
+    val pill = RoundedCornerShape(50)
     var tab by remember { mutableIntStateOf(0) }
     var cat by remember { mutableStateOf("") }
     var q by remember { mutableStateOf("") }
@@ -193,21 +197,24 @@ fun Home(d: Data, onPlay: (String) -> Unit, out: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             listOf("Direct", "Films", "Séries").forEachIndexed { i, t ->
                 Button(
-                    onClick = { tab = i; cat = "" }, modifier = Modifier.weight(1f),
+                    onClick = { tab = i; cat = "" }, modifier = Modifier.weight(1f).tv(pill),
                     colors = ButtonDefaults.buttonColors(containerColor = if (tab == i) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface, contentColor = Color.White)
                 ) { Text(t, maxLines = 1) }
             }
-            TextButton(out) { Text("Quitter") }
+            TextButton(out, Modifier.tv(pill)) { Text("Quitter") }
         }
         OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 8.dp), placeholder = { Text("Rechercher…") }, singleLine = true)
         LazyRow(Modifier.padding(vertical = 6.dp), contentPadding = PaddingValues(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(d.cats[tab]) { c ->
-                FilterChip(selected = cat == c.id, onClick = { cat = if (cat == c.id) "" else c.id }, label = { Text(c.name, maxLines = 1) })
+                FilterChip(selected = cat == c.id, onClick = { cat = if (cat == c.id) "" else c.id }, label = { Text(c.name, maxLines = 1) }, modifier = Modifier.tv(RoundedCornerShape(8.dp)))
             }
         }
-        LazyVerticalGrid(GridCells.Adaptive(if (tab == 0) 150.dp else 115.dp), contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyVerticalGrid(
+            GridCells.Adaptive(if (tv) (if (tab == 0) 220.dp else 170.dp) else (if (tab == 0) 150.dp else 115.dp)),
+            contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             items(list) { it ->
-                Column(Modifier.clickable {
+                Column(Modifier.tv().clickable {
                     if (it.u != null) onPlay(it.u)
                     else it.sid?.let { s -> sc.launch { eps = try { episodes(d.cred!!, s) } catch (e: Exception) { emptyList() } } }
                 }) {
@@ -216,7 +223,7 @@ fun Home(d: Data, onPlay: (String) -> Unit, out: () -> Unit) {
                         modifier = Modifier.fillMaxWidth().aspectRatio(if (tab == 0) 1.6f else 0.67f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF161A26)),
                         contentScale = if (tab == 0) ContentScale.Fit else ContentScale.Crop
                     )
-                    Text(it.n, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                    Text(it.n, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(top = 4.dp))
                 }
             }
         }
@@ -228,7 +235,7 @@ fun Home(d: Data, onPlay: (String) -> Unit, out: () -> Unit) {
             title = { Text("Épisodes") },
             text = {
                 if (e.isEmpty()) Text("Aucun épisode trouvé")
-                else LazyColumn { items(e) { (t, u) -> Text(t, Modifier.fillMaxWidth().clickable { eps = null; onPlay(u) }.padding(12.dp), fontSize = 14.sp) } }
+                else LazyColumn { items(e) { (t, u) -> Text(t, Modifier.fillMaxWidth().tv().clickable { eps = null; onPlay(u) }.padding(12.dp), fontSize = 14.sp) } }
             }
         )
     }
@@ -249,5 +256,10 @@ fun Player(url: String, close: () -> Unit) {
         onDispose { ex.release(); a?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
     BackHandler(onBack = close)
-    AndroidView({ PlayerView(it).apply { player = ex; keepScreenOn = true } }, Modifier.fillMaxSize().background(Color.Black))
+    AndroidView({
+        PlayerView(it).apply {
+            player = ex; keepScreenOn = true
+            isFocusable = true; isFocusableInTouchMode = true; requestFocus()
+        }
+    }, Modifier.fillMaxSize().background(Color.Black))
 }
