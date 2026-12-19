@@ -13,7 +13,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -186,25 +185,25 @@ fun App() {
 }
 
 @Composable
-fun CatRow(name: String, on: Boolean, click: () -> Unit) {
+fun CatRow(name: String, on: Boolean, fs: Int, click: () -> Unit) {
     val sh = RoundedCornerShape(8.dp)
     Text(
-        name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp,
+        name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = fs.sp,
         color = if (on) Color.White else Color(0xFFB0B5C8),
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).tv(sh).clip(sh)
             .background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent)
-            .clickable(onClick = click).padding(horizontal = 12.dp, vertical = 10.dp)
+            .clickable(onClick = click).padding(horizontal = 10.dp, vertical = 10.dp)
     )
 }
 
 @Composable
-fun MenuCard(label: String, modifier: Modifier = Modifier, click: () -> Unit) {
+fun MenuCard(label: String, tv: Boolean, modifier: Modifier = Modifier, click: () -> Unit) {
     val sh = RoundedCornerShape(16.dp)
+    val size = if (tv) modifier.size(width = 220.dp, height = 140.dp) else modifier.fillMaxWidth().height(90.dp)
     Box(
-        modifier.size(width = 220.dp, height = 140.dp).tv(sh).clip(sh)
-            .background(MaterialTheme.colorScheme.surface).clickable(onClick = click),
+        size.tv(sh).clip(sh).background(MaterialTheme.colorScheme.surface).clickable(onClick = click),
         contentAlignment = Alignment.Center
-    ) { Text(label, fontSize = 26.sp, fontWeight = FontWeight.Bold) }
+    ) { Text(label, fontSize = if (tv) 26.sp else 22.sp, fontWeight = FontWeight.Bold) }
 }
 
 @Composable
@@ -220,84 +219,66 @@ fun Home(d: Data, onPlay: (String) -> Unit, out: () -> Unit) {
     val sc = rememberCoroutineScope()
     val list = remember(tab, cat, q) { d.items[tab].filter { (cat.isEmpty() || it.c == cat) && (q.isEmpty() || it.n.contains(q, true)) } }
     val names = listOf("Direct", "Films", "Séries")
+    val labels = listOf("📺 Direct", "🎬 Films", "🍿 Séries")
+    val fs = if (tv) 16 else 13
 
-    BackHandler(enabled = tv && inSection) { inSection = false; cat = ""; q = "" }
+    BackHandler(enabled = inSection) { inSection = false; cat = ""; q = "" }
 
-    val grid: @Composable (Modifier) -> Unit = { m ->
-        LazyVerticalGrid(
-            GridCells.Adaptive(if (tv) (if (tab == 0) 200.dp else 150.dp) else (if (tab == 0) 150.dp else 115.dp)),
-            m, contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            items(list) { it ->
-                Column(Modifier.tv().clickable {
-                    if (it.u != null) onPlay(it.u)
-                    else it.sid?.let { s -> sc.launch { eps = try { episodes(d.cred!!, s) } catch (e: Exception) { emptyList() } } }
-                }) {
-                    AsyncImage(
-                        model = it.i, contentDescription = null,
-                        modifier = Modifier.fillMaxWidth().aspectRatio(if (tab == 0) 1.6f else 0.67f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF161A26)),
-                        contentScale = if (tab == 0) ContentScale.Fit else ContentScale.Crop
-                    )
-                    Text(it.n, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = if (tv) 15.sp else 12.sp, modifier = Modifier.padding(top = 4.dp))
-                }
-            }
-        }
-    }
-
-    if (tv && !inSection) {
+    if (!inSection) {
         val fr = remember { FocusRequester() }
         LaunchedEffect(Unit) { try { fr.requestFocus() } catch (e: Exception) { } }
-        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Row { Text("Mon", fontSize = 44.sp, fontWeight = FontWeight.Bold); Text("IPTV", fontSize = 44.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary) }
-            Spacer(Modifier.height(32.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                names.forEachIndexed { i, t ->
-                    MenuCard(listOf("📺 Direct", "🎬 Films", "🍿 Séries")[i], if (i == 0) Modifier.focusRequester(fr) else Modifier) {
-                        tab = i; cat = ""; q = ""; inSection = true
-                    }
-                }
+        val card: @Composable (Int) -> Unit = { i ->
+            MenuCard(labels[i], tv, if (i == 0) Modifier.focusRequester(fr) else Modifier) {
+                tab = i; cat = ""; q = ""; inSection = true
             }
-            Spacer(Modifier.height(24.dp))
+        }
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = if (tv) 0.dp else 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
+        ) {
+            Row { Text("Mon", fontSize = 44.sp, fontWeight = FontWeight.Bold); Text("IPTV", fontSize = 44.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary) }
+            Spacer(Modifier.height(28.dp))
+            if (tv) Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) { for (i in 0..2) card(i) }
+            else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { for (i in 0..2) card(i) }
+            Spacer(Modifier.height(20.dp))
             TextButton(out, Modifier.tv(pill)) { Text("Quitter") }
         }
-    } else if (tv) {
+    } else {
         Row(Modifier.fillMaxSize()) {
-            Column(Modifier.width(260.dp).fillMaxHeight().background(Color(0xFF10131D)).padding(10.dp)) {
+            Column(Modifier.width(if (tv) 260.dp else 150.dp).fillMaxHeight().background(Color(0xFF10131D)).padding(8.dp)) {
                 Button(
                     onClick = { inSection = false; cat = ""; q = "" }, modifier = Modifier.fillMaxWidth().tv(pill),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = Color.White)
-                ) { Text("◀ Menu") }
+                ) { Text("◀ Menu", maxLines = 1) }
                 Spacer(Modifier.height(10.dp))
                 Text(names[tab].uppercase(), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp))
-                Text("CATÉGORIES", fontSize = 12.sp, color = Color(0xFF8B90A3), modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 4.dp))
+                Text("CATÉGORIES", fontSize = 11.sp, color = Color(0xFF8B90A3), modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 4.dp))
                 LazyColumn(Modifier.weight(1f)) {
-                    item { CatRow("Toutes", cat.isEmpty()) { cat = "" } }
-                    items(d.cats[tab]) { c -> CatRow(c.name, cat == c.id) { cat = c.id } }
+                    item { CatRow("Toutes", cat.isEmpty(), fs) { cat = "" } }
+                    items(d.cats[tab]) { c -> CatRow(c.name, cat == c.id, fs) { cat = c.id } }
                 }
             }
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(8.dp), placeholder = { Text("Rechercher…") }, singleLine = true)
-                grid(Modifier.fillMaxSize())
-            }
-        }
-    } else {
-        Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                names.forEachIndexed { i, t ->
-                    Button(
-                        onClick = { tab = i; cat = "" }, modifier = Modifier.weight(1f).tv(pill),
-                        colors = ButtonDefaults.buttonColors(containerColor = if (tab == i) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface, contentColor = Color.White)
-                    ) { Text(t, maxLines = 1) }
+                LazyVerticalGrid(
+                    GridCells.Adaptive(if (tv) (if (tab == 0) 200.dp else 150.dp) else 90.dp),
+                    Modifier.fillMaxSize(), contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(list) { it ->
+                        Column(Modifier.tv().clickable {
+                            if (it.u != null) onPlay(it.u)
+                            else it.sid?.let { s -> sc.launch { eps = try { episodes(d.cred!!, s) } catch (e: Exception) { emptyList() } } }
+                        }) {
+                            AsyncImage(
+                                model = it.i, contentDescription = null,
+                                modifier = Modifier.fillMaxWidth().aspectRatio(if (tab == 0) 1.6f else 0.67f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF161A26)),
+                                contentScale = if (tab == 0) ContentScale.Fit else ContentScale.Crop
+                            )
+                            Text(it.n, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = if (tv) 15.sp else 11.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
                 }
-                TextButton(out, Modifier.tv(pill)) { Text("Quitter") }
             }
-            OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 8.dp), placeholder = { Text("Rechercher…") }, singleLine = true)
-            LazyRow(Modifier.padding(vertical = 6.dp), contentPadding = PaddingValues(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(d.cats[tab]) { c ->
-                    FilterChip(selected = cat == c.id, onClick = { cat = if (cat == c.id) "" else c.id }, label = { Text(c.name, maxLines = 1) }, modifier = Modifier.tv(RoundedCornerShape(8.dp)))
-                }
-            }
-            grid(Modifier.fillMaxSize())
         }
     }
 
