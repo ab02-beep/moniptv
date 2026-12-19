@@ -116,7 +116,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(s)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFE50914), background = Color(0xFF0B0D14), surface = Color(0xFF161A26))) {
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { App() }
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Intro { App() } }
             }
         }
     }
