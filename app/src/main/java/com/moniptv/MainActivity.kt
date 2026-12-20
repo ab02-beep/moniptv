@@ -1,6 +1,7 @@
 package com.moniptv
 
 import android.app.Activity
+import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Bundle
@@ -11,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -19,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -28,6 +31,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -36,7 +44,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -47,9 +59,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
+import kotlin.math.abs
 
-data class Item(val n: String, val i: String?, val c: String, val u: String? = null, val sid: Int? = null)
+data class Item(val n: String, val i: String?, val c: String, val u: String? = null, val sid: Int? = null, val id: String? = null)
 data class Cat(val id: String, val name: String)
+data class Info(val plot: String, val rating: String, val meta: String, val eps: List<Pair<String, String>>)
 class Data(val items: List<List<Item>>, val cats: List<List<Cat>>, val cred: Triple<String, String, String>?)
 
 class HomeState {
@@ -60,6 +75,8 @@ class HomeState {
     var liveUrl by mutableStateOf<String?>(null)
     var fs by mutableStateOf(false)
     var fsLive by mutableStateOf(false)
+    var detail by mutableStateOf<Item?>(null)
+    var info by mutableStateOf<Info?>(null)
     var grid by mutableStateOf(LazyGridState())
     var live by mutableStateOf(LazyListState())
     var cats by mutableStateOf(LazyListState())
@@ -87,15 +104,15 @@ suspend fun xtream(srv: String, u: String, p: String): Data {
     val live = list(d[1]) { Item(it.optString("name"), it.optString("stream_icon"), it.optString("category_id"), "$srv/live/$u/$p/${it.optString("stream_id")}.m3u8") }
     val vod = list(d[3]) {
         val e = it.optString("container_extension").ifEmpty { "mp4" }
-        Item(it.optString("name"), it.optString("stream_icon"), it.optString("category_id"), "$srv/movie/$u/$p/${it.optString("stream_id")}.$e")
+        Item(it.optString("name"), it.optString("stream_icon"), it.optString("category_id"), "$srv/movie/$u/$p/${it.optString("stream_id")}.$e", id = it.optString("stream_id"))
     }
     val ser = list(d[5]) { Item(it.optString("name"), it.optString("cover"), it.optString("category_id"), sid = it.optInt("series_id")) }
     return Data(listOf(live, vod, ser), listOf(cats(d[0]), cats(d[2]), cats(d[4])), Triple(srv, u, p))
 }
 
-suspend fun episodes(c: Triple<String, String, String>, sid: Int): List<Pair<String, String>> {
+fun parseEps(c: Triple<String, String, String>, o: JSONObject?): List<Pair<String, String>> {
+    if (o == null) return emptyList()
     val (srv, u, p) = c
-    val o = JSONObject(http("$srv/player_api.php?username=$u&password=$p&action=get_series_info&series_id=$sid")).optJSONObject("episodes") ?: return emptyList()
     val r = mutableListOf<Pair<String, String>>()
     o.keys().asSequence().sortedBy { it.toIntOrNull() ?: 0 }.forEach { s ->
         val a = o.getJSONArray(s)
@@ -106,6 +123,28 @@ suspend fun episodes(c: Triple<String, String, String>, sid: Int): List<Pair<Str
         }
     }
     return r
+}
+
+fun meta(i: JSONObject?): String {
+    if (i == null) return ""
+    return listOf(i.optString("genre"), i.optString("releasedate").ifEmpty { i.optString("releaseDate") }, i.optString("duration"))
+        .filter { it.isNotBlank() && it != "null" }.joinToString(" · ")
+}
+
+suspend fun loadInfo(c: Triple<String, String, String>?, item: Item): Info {
+    if (c == null) return Info("", "", "", emptyList())
+    val (srv, u, p) = c
+    val base = "$srv/player_api.php?username=$u&password=$p&action="
+    fun clean(s: String?) = if (s == null || s == "null") "" else s
+    return if (item.sid != null) {
+        val j = JSONObject(http(base + "get_series_info&series_id=${item.sid}"))
+        val i = j.optJSONObject("info")
+        Info(clean(i?.optString("plot")), clean(i?.optString("rating")), meta(i), parseEps(c, j.optJSONObject("episodes")))
+    } else {
+        val j = JSONObject(http(base + "get_vod_info&vod_id=${item.id}"))
+        val i = j.optJSONObject("info")
+        Info(clean(i?.optString("plot") ?: i?.optString("description")), clean(i?.optString("rating")), meta(i), emptyList())
+    }
 }
 
 fun m3u(t: String): Data {
@@ -127,6 +166,36 @@ fun m3u(t: String): Data {
     }
     if (L.all { it.isEmpty() }) throw Exception("Liste M3U vide ou invalide")
     return Data(L, G.map { s -> s.map { Cat(it, it) } }, null)
+}
+
+fun fmt(ms: Long): String {
+    val s = ms / 1000; val h = s / 3600; val m = (s % 3600) / 60; val x = s % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, x) else "%02d:%02d".format(m, x)
+}
+
+class AOpt(val group: Tracks.Group, val idx: Int, val label: String, val sel: Boolean)
+
+fun langName(l: String?, label: String?, n: Int): String {
+    val base = if (!l.isNullOrBlank() && l != "und") {
+        val code = mapOf("fre" to "fra", "ger" to "deu", "dut" to "nld", "chi" to "zho", "gre" to "ell", "cze" to "ces", "per" to "fas", "rum" to "ron")[l] ?: l
+        Locale.forLanguageTag(code).getDisplayLanguage(Locale.FRENCH).replaceFirstChar { it.uppercase() }
+    } else if (!label.isNullOrBlank()) label else "Piste $n"
+    return if (!label.isNullOrBlank() && label != base && !l.isNullOrBlank() && l != "und") "$base ($label)" else base
+}
+
+fun audioOptions(t: Tracks): List<AOpt> {
+    val r = mutableListOf<AOpt>()
+    t.groups.forEach { g ->
+        if (g.type == C.TRACK_TYPE_AUDIO) {
+            for (i in 0 until g.length) {
+                if (g.isTrackSupported(i)) {
+                    val f = g.getTrackFormat(i)
+                    r += AOpt(g, i, langName(f.language, f.label, r.size + 1), g.isTrackSelected(i))
+                }
+            }
+        }
+    }
+    return r
 }
 
 class MainActivity : ComponentActivity() {
@@ -188,7 +257,7 @@ fun App() {
                 onLive = { u -> if (hs.liveUrl == u) { hs.fsLive = true; hs.fs = true } else { hs.liveUrl = u; start(u) } },
                 onVod = { u -> hs.fsLive = false; hs.fs = true; start(u) },
                 onStop = { hs.liveUrl = null; stop() },
-                out = { hs.liveUrl = null; hs.inSection = false; stop(); data = null }
+                out = { hs.liveUrl = null; hs.inSection = false; hs.detail = null; hs.info = null; stop(); data = null }
             )
         }
         else -> Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
@@ -240,7 +309,7 @@ fun MenuCard(label: String, tv: Boolean, modifier: Modifier = Modifier, click: (
 }
 
 @Composable
-fun ChannelRow(it: Item, playing: Boolean, tv: Boolean, click: () -> Unit) {
+fun ChannelRow(item: Item, playing: Boolean, tv: Boolean, click: () -> Unit) {
     val sh = RoundedCornerShape(8.dp)
     Row(
         Modifier.fillMaxWidth().padding(vertical = 2.dp).tv(sh).clip(sh)
@@ -248,12 +317,74 @@ fun ChannelRow(it: Item, playing: Boolean, tv: Boolean, click: () -> Unit) {
             .clickable(onClick = click).padding(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        AsyncImage(model = it.i, contentDescription = null, modifier = Modifier.size(if (tv) 56.dp else 40.dp), contentScale = ContentScale.Fit)
+        AsyncImage(model = item.i, contentDescription = null, modifier = Modifier.size(if (tv) 56.dp else 40.dp), contentScale = ContentScale.Fit)
         Spacer(Modifier.width(10.dp))
         Text(
-            it.n, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = if (tv) 17.sp else 13.sp,
+            item.n, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = if (tv) 17.sp else 13.sp,
             color = if (playing) MaterialTheme.colorScheme.primary else Color.White
         )
+    }
+}
+
+@Composable
+fun DetailScreen(item: Item, info: Info?, tv: Boolean, notes: SharedPreferences, onPlay: (String) -> Unit, onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
+    val gold = Color(0xFFFFC107)
+    val pill = RoundedCornerShape(50)
+    val key = "n:" + item.n
+    var mine by remember { mutableIntStateOf(notes.getInt(key, 0)) }
+    val fr = remember { FocusRequester() }
+    LaunchedEffect(Unit) { try { fr.requestFocus() } catch (e: Exception) { } }
+    Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        AsyncImage(
+            model = item.i, contentDescription = null,
+            modifier = Modifier.width(if (tv) 240.dp else 110.dp).aspectRatio(0.67f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF161A26)),
+            contentScale = ContentScale.Crop
+        )
+        LazyColumn(Modifier.weight(1f).fillMaxHeight()) {
+            item {
+                Text(item.n, fontSize = if (tv) 28.sp else 18.sp, fontWeight = FontWeight.Bold)
+                val r = info?.rating?.toDoubleOrNull()
+                if (r != null && r > 0) Text("★ $r / 10", color = gold, fontSize = if (tv) 18.sp else 14.sp, modifier = Modifier.padding(top = 4.dp))
+                if (info != null && info.meta.isNotEmpty()) Text(info.meta, color = Color(0xFF8B90A3), fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    when {
+                        info == null -> "Chargement…"
+                        info.plot.isBlank() -> "Pas de résumé disponible."
+                        else -> info.plot
+                    },
+                    fontSize = if (tv) 16.sp else 13.sp
+                )
+                Spacer(Modifier.height(14.dp))
+                Text("MA NOTE", fontSize = 11.sp, color = Color(0xFF8B90A3))
+                Row {
+                    for (n in 1..5) Text(
+                        if (n <= mine) "★" else "☆", fontSize = 32.sp, color = gold,
+                        modifier = Modifier.tv(CircleShape).clickable {
+                            mine = if (mine == n) 0 else n
+                            notes.edit().putInt(key, mine).apply()
+                        }.padding(6.dp)
+                    )
+                }
+                if (item.u != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Button({ onPlay(item.u) }, Modifier.tv(pill).focusRequester(fr)) { Text("▶ Lecture") }
+                }
+                if (item.sid != null) {
+                    Spacer(Modifier.height(14.dp))
+                    Text("ÉPISODES", fontSize = 11.sp, color = Color(0xFF8B90A3))
+                }
+            }
+            if (item.sid != null) {
+                items(info?.eps ?: emptyList()) { (t, u) ->
+                    Text(
+                        t, Modifier.fillMaxWidth().padding(vertical = 2.dp).tv().clickable { onPlay(u) }.padding(12.dp),
+                        fontSize = 14.sp
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -264,8 +395,8 @@ fun Home(
 ) {
     val ctx = LocalContext.current
     val tv = remember { isTv(ctx) }
+    val notes = remember { ctx.getSharedPreferences("notes", 0) }
     val pill = RoundedCornerShape(50)
-    var eps by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
     val sc = rememberCoroutineScope()
     val tab = hs.tab
     val list = remember(tab, hs.cat, hs.q) { d.items[tab].filter { (hs.cat.isEmpty() || it.c == hs.cat) && (hs.q.isEmpty() || it.n.contains(hs.q, true)) } }
@@ -277,9 +408,12 @@ fun Home(
         if (hs.liveUrl != null) onStop()
         hs.inSection = false; hs.cat = ""; hs.q = ""
     }
-    BackHandler(enabled = hs.inSection) { leave() }
+    BackHandler(enabled = hs.inSection && hs.detail == null) { leave() }
 
-    if (!hs.inSection) {
+    val dt = hs.detail
+    if (dt != null) {
+        DetailScreen(dt, hs.info, tv, notes, onVod, onBack = { hs.detail = null; hs.info = null })
+    } else if (!hs.inSection) {
         val fr = remember { FocusRequester() }
         LaunchedEffect(Unit) { try { fr.requestFocus() } catch (e: Exception) { } }
         val card: @Composable (Int) -> Unit = { i ->
@@ -342,16 +476,20 @@ fun Home(
                         contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(list) { it ->
+                            val my = notes.getInt("n:" + it.n, 0)
                             Column(Modifier.tv().clickable {
-                                if (it.u != null) onVod(it.u)
-                                else it.sid?.let { s -> sc.launch { eps = try { episodes(d.cred!!, s) } catch (e: Exception) { emptyList() } } }
+                                hs.detail = it; hs.info = null
+                                sc.launch { hs.info = try { loadInfo(d.cred, it) } catch (e: Exception) { Info("", "", "", emptyList()) } }
                             }) {
                                 AsyncImage(
                                     model = it.i, contentDescription = null,
                                     modifier = Modifier.fillMaxWidth().aspectRatio(0.67f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF161A26)),
                                     contentScale = ContentScale.Crop
                                 )
-                                Text(it.n, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = if (tv) 15.sp else 11.sp, modifier = Modifier.padding(top = 4.dp))
+                                Text(
+                                    it.n + if (my > 0) "  ★$my" else "",
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = if (tv) 15.sp else 11.sp, modifier = Modifier.padding(top = 4.dp)
+                                )
                             }
                         }
                     }
@@ -359,33 +497,114 @@ fun Home(
             }
         }
     }
-
-    eps?.let { e ->
-        AlertDialog(
-            onDismissRequest = { eps = null },
-            confirmButton = { TextButton({ eps = null }) { Text("Fermer") } },
-            title = { Text("Épisodes") },
-            text = {
-                if (e.isEmpty()) Text("Aucun épisode trouvé")
-                else LazyColumn { items(e) { (t, u) -> Text(t, Modifier.fillMaxWidth().tv().clickable { eps = null; onVod(u) }.padding(12.dp), fontSize = 14.sp) } }
-            }
-        )
-    }
 }
 
 @Composable
 fun FullPlayer(ex: ExoPlayer, onBack: () -> Unit) {
     val ctx = LocalContext.current
+    val fr = remember { FocusRequester() }
+    var pending by remember { mutableIntStateOf(0) }
+    var showUi by remember { mutableStateOf(true) }
+    var token by remember { mutableIntStateOf(0) }
+    var audioMenu by remember { mutableStateOf(false) }
+    var pos by remember { mutableLongStateOf(0L) }
+    var dur by remember { mutableLongStateOf(0L) }
+    var playing by remember { mutableStateOf(ex.playWhenReady) }
+    var tracks by remember { mutableStateOf(ex.currentTracks) }
+
     DisposableEffect(Unit) {
         val a = ctx as? Activity
         a?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        onDispose { a?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
-    }
-    BackHandler(onBack = onBack)
-    AndroidView({
-        PlayerView(it).apply {
-            player = ex; keepScreenOn = true
-            isFocusable = true; isFocusableInTouchMode = true; requestFocus()
+        val l = object : Player.Listener {
+            override fun onTracksChanged(t: Tracks) { tracks = t }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { playing = playWhenReady }
         }
-    }, Modifier.fillMaxSize().background(Color.Black))
+        ex.addListener(l)
+        onDispose { ex.removeListener(l); a?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    }
+    LaunchedEffect(Unit) {
+        while (true) { pos = ex.currentPosition; dur = ex.duration.coerceAtLeast(0L); delay(400) }
+    }
+    LaunchedEffect(token) { showUi = true; delay(4000); showUi = false }
+    LaunchedEffect(audioMenu) { if (!audioMenu) { try { fr.requestFocus() } catch (e: Exception) { } } }
+
+    val seekable = dur > 0 && !ex.isCurrentMediaItemLive
+    fun poke() { token++ }
+    fun seekBy(sec: Int) { ex.seekTo((ex.currentPosition + sec * 1000L).coerceIn(0L, if (dur > 0) dur else Long.MAX_VALUE)) }
+    fun toggle() { ex.playWhenReady = !ex.playWhenReady }
+
+    BackHandler { if (pending != 0) pending = 0 else onBack() }
+
+    Box(
+        Modifier.fillMaxSize().background(Color.Black)
+            .focusRequester(fr)
+            .onPreviewKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown) false
+                else when (e.key) {
+                    Key.DirectionLeft -> { if (seekable) pending -= 30; poke(); true }
+                    Key.DirectionRight -> { if (seekable) pending += 30; poke(); true }
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        if (pending != 0) { seekBy(pending); pending = 0 } else toggle()
+                        poke(); true
+                    }
+                    Key.DirectionUp, Key.DirectionDown -> { audioMenu = true; true }
+                    Key.MediaPlayPause -> { toggle(); poke(); true }
+                    else -> false
+                }
+            }
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { poke() }
+    ) {
+        AndroidView({
+            PlayerView(it).apply { player = ex; useController = false; isFocusable = false; keepScreenOn = true }
+        }, Modifier.fillMaxSize())
+
+        if (showUi || pending != 0 || !playing) {
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xB3000000)).padding(16.dp)) {
+                if (seekable) {
+                    LinearProgressIndicator(progress = { (pos.toFloat() / dur).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(4.dp))
+                    val target = (pos + pending * 1000L).coerceIn(0L, dur)
+                    Text(
+                        if (pending != 0) "${fmt(pos)} → ${fmt(target)}  (${if (pending > 0) "+" else "−"}${abs(pending)} s)  ·  OK pour valider"
+                        else "${fmt(pos)} / ${fmt(dur)}",
+                        color = Color.White, fontSize = 14.sp
+                    )
+                } else Text("EN DIRECT", color = Color.White, fontSize = 14.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (seekable) TextButton({ seekBy(-30); poke() }) { Text("−30 s", color = Color.White) }
+                    TextButton({ toggle(); poke() }) { Text(if (playing) "⏸ Pause" else "▶ Lecture", color = Color.White) }
+                    if (seekable) TextButton({ seekBy(30); poke() }) { Text("+30 s", color = Color.White) }
+                    TextButton({ audioMenu = true }) { Text("Audio", color = Color.White) }
+                }
+                Text(
+                    if (seekable) "◀ ▶ ±30 s · OK valider · ▲ Audio" else "▲ Audio",
+                    color = Color(0xFF8B90A3), fontSize = 12.sp
+                )
+            }
+        }
+    }
+
+    if (audioMenu) {
+        val opts = audioOptions(tracks)
+        AlertDialog(
+            onDismissRequest = { audioMenu = false },
+            confirmButton = { TextButton({ audioMenu = false }) { Text("Fermer") } },
+            title = { Text("Langue audio") },
+            text = {
+                if (opts.isEmpty()) Text("Aucune autre piste audio dans ce flux")
+                else LazyColumn {
+                    items(opts) { o ->
+                        Text(
+                            (if (o.sel) "✔ " else "") + o.label,
+                            Modifier.fillMaxWidth().tv().clickable {
+                                ex.trackSelectionParameters = ex.trackSelectionParameters.buildUpon()
+                                    .setOverrideForType(TrackSelectionOverride(o.group.mediaTrackGroup, o.idx)).build()
+                                audioMenu = false
+                            }.padding(12.dp)
+                        )
+                    }
+                }
+            }
+        )
+    }
 }
