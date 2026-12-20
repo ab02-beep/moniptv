@@ -16,6 +16,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -38,12 +39,15 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -67,7 +71,8 @@ data class Item(
     val id: String? = null, val rating: Double = 0.0, val added: Long = 0L
 )
 data class Cat(val id: String, val name: String)
-data class Info(val plot: String, val rating: String, val meta: String, val eps: List<Pair<String, String>>)
+data class Ep(val season: Int, val num: Int, val title: String, val url: String)
+data class Info(val plot: String, val rating: String, val meta: String, val eps: List<Ep>)
 class Data(val items: List<List<Item>>, val cats: List<List<Cat>>, val cred: Triple<String, String, String>?)
 
 class HomeState {
@@ -81,6 +86,10 @@ class HomeState {
     var fsLive by mutableStateOf(false)
     var detail by mutableStateOf<Item?>(null)
     var info by mutableStateOf<Info?>(null)
+    var epList by mutableStateOf<List<Ep>>(emptyList())
+    var epIndex by mutableIntStateOf(-1)
+    var epSeries by mutableStateOf("")
+    var curUrl by mutableStateOf<String?>(null)
     var grid by mutableStateOf(LazyGridState())
     var live by mutableStateOf(LazyListState())
     var cats by mutableStateOf(LazyListState())
@@ -125,19 +134,22 @@ suspend fun xtream(srv: String, u: String, p: String): Data {
     return Data(listOf(live, vod, ser), listOf(cats(d[0]), cats(d[2]), cats(d[4])), Triple(srv, u, p))
 }
 
-fun parseEps(c: Triple<String, String, String>, o: JSONObject?): List<Pair<String, String>> {
+fun parseEps(c: Triple<String, String, String>, o: JSONObject?): List<Ep> {
     if (o == null) return emptyList()
     val (srv, u, p) = c
-    val r = mutableListOf<Pair<String, String>>()
-    o.keys().asSequence().sortedBy { it.toIntOrNull() ?: 0 }.forEach { s ->
+    val r = mutableListOf<Ep>()
+    o.keys().forEach { s ->
         val a = o.getJSONArray(s)
         for (k in 0 until a.length()) {
             val e = a.getJSONObject(k)
             val ext = e.optString("container_extension").ifEmpty { "mp4" }
-            r += ("S$s · E${e.optString("episode_num")} — ${e.optString("title")}") to "$srv/series/$u/$p/${e.optString("id")}.$ext"
+            r += Ep(
+                s.toIntOrNull() ?: 0, e.optString("episode_num").toIntOrNull() ?: (k + 1), e.optString("title"),
+                "$srv/series/$u/$p/${e.optString("id")}.$ext"
+            )
         }
     }
-    return r
+    return r.sortedWith(compareBy({ it.season }, { it.num }))
 }
 
 fun meta(i: JSONObject?): String {
@@ -228,6 +240,7 @@ class MainActivity : ComponentActivity() {
 fun App() {
     val ctx = LocalContext.current
     val sp = remember { ctx.getSharedPreferences("iptv", 0) }
+    val res = remember { ctx.getSharedPreferences("resume", 0) }
     val sc = rememberCoroutineScope()
     var data by remember { mutableStateOf<Data?>(null) }
     var err by remember { mutableStateOf("") }
@@ -245,8 +258,36 @@ fun App() {
     }
     DisposableEffect(Unit) { onDispose { ex.release() } }
 
-    fun start(u: String) { ex.setMediaItem(MediaItem.fromUri(u)); ex.prepare(); ex.playWhenReady = true }
+    fun saveRes() {
+        val u = hs.curUrl ?: return
+        if (hs.fsLive || u == hs.liveUrl) return
+        val dur = ex.duration; val pos = ex.currentPosition
+        if (dur <= 0 || ex.isCurrentMediaItemLive) return
+        if (pos < 5000 || pos > dur - 30000) res.edit().remove("pos:$u").apply()
+        else res.edit().putLong("pos:$u", pos).apply()
+    }
+    fun start(u: String, resume: Boolean) {
+        val p = if (resume) res.getLong("pos:$u", 0L) else 0L
+        hs.curUrl = u
+        ex.setMediaItem(MediaItem.fromUri(u), if (p > 5000) p else 0L)
+        ex.prepare(); ex.playWhenReady = true
+    }
     fun stop() { ex.stop(); ex.clearMediaItems() }
+    fun playEp(i: Int) {
+        val e = hs.epList.getOrNull(i) ?: return
+        saveRes()
+        hs.epIndex = i
+        res.edit().putString("last:" + hs.epSeries, e.url).apply()
+        hs.fsLive = false; hs.fs = true
+        start(e.url, true)
+    }
+
+    val lo = LocalLifecycleOwner.current
+    DisposableEffect(lo) {
+        val ob = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) { saveRes(); ex.pause() } }
+        lo.lifecycle.addObserver(ob)
+        onDispose { lo.lifecycle.removeObserver(ob) }
+    }
 
     fun connect(uri: Uri? = null) {
         sc.launch {
@@ -265,12 +306,23 @@ fun App() {
     val d = data
     when {
         d != null -> if (hs.fs) {
-            FullPlayer(ex) { hs.fs = false; if (!hs.fsLive) stop() }
+            val cur = hs.epList.getOrNull(hs.epIndex)
+            FullPlayer(
+                ex,
+                title = if (cur != null) "${hs.epSeries} · S${cur.season} E${cur.num}" else "",
+                hasNext = hs.epIndex >= 0 && hs.epIndex < hs.epList.size - 1,
+                hasPrev = hs.epIndex > 0,
+                onNext = { playEp(hs.epIndex + 1) },
+                onPrev = { playEp(hs.epIndex - 1) },
+                onTick = { saveRes() },
+                onBack = { saveRes(); hs.fs = false; if (!hs.fsLive) stop() }
+            )
         } else {
             Home(
-                d, hs, ex,
-                onLive = { u -> if (hs.liveUrl == u) { hs.fsLive = true; hs.fs = true } else { hs.liveUrl = u; start(u) } },
-                onVod = { u -> hs.fsLive = false; hs.fs = true; start(u) },
+                d, hs, ex, res,
+                onLive = { u -> if (hs.liveUrl == u) { hs.fsLive = true; hs.fs = true } else { hs.liveUrl = u; start(u, false) } },
+                onVod = { u -> hs.epList = emptyList(); hs.epIndex = -1; hs.fsLive = false; hs.fs = true; start(u, true) },
+                onEpisode = { l, i, name -> hs.epList = l; hs.epSeries = name; playEp(i) },
                 onStop = { hs.liveUrl = null; stop() },
                 out = { hs.liveUrl = null; hs.inSection = false; hs.detail = null; hs.info = null; stop(); data = null }
             )
@@ -342,7 +394,10 @@ fun ChannelRow(item: Item, playing: Boolean, tv: Boolean, click: () -> Unit) {
 }
 
 @Composable
-fun DetailScreen(item: Item, info: Info?, tv: Boolean, notes: SharedPreferences, onPlay: (String) -> Unit, onBack: () -> Unit) {
+fun DetailScreen(
+    item: Item, info: Info?, tv: Boolean, notes: SharedPreferences, res: SharedPreferences,
+    onPlay: (String) -> Unit, onEpisode: (List<Ep>, Int) -> Unit, onBack: () -> Unit
+) {
     BackHandler(onBack = onBack)
     val gold = Color(0xFFFFC107)
     val pill = RoundedCornerShape(50)
@@ -350,6 +405,15 @@ fun DetailScreen(item: Item, info: Info?, tv: Boolean, notes: SharedPreferences,
     var mine by remember { mutableIntStateOf(notes.getInt(key, 0)) }
     val fr = remember { FocusRequester() }
     LaunchedEffect(Unit) { try { fr.requestFocus() } catch (e: Exception) { } }
+
+    val eps = info?.eps ?: emptyList()
+    val seasons = eps.map { it.season }.distinct().sorted()
+    val lastUrl = res.getString("last:" + item.n, null)
+    val lastIdx = if (lastUrl != null) eps.indexOfFirst { it.url == lastUrl } else -1
+    var seasonSel by remember { mutableStateOf<Int?>(null) }
+    val cur = seasonSel ?: (if (lastIdx >= 0) eps[lastIdx].season else seasons.firstOrNull())
+    val shown = eps.filter { it.season == cur }
+
     Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         AsyncImage(
             model = item.i, contentDescription = null,
@@ -383,18 +447,48 @@ fun DetailScreen(item: Item, info: Info?, tv: Boolean, notes: SharedPreferences,
                     )
                 }
                 if (item.u != null) {
+                    val saved = res.getLong("pos:" + item.u, 0L)
                     Spacer(Modifier.height(10.dp))
-                    Button({ onPlay(item.u) }, Modifier.tv(pill).focusRequester(fr)) { Text("▶ Lecture") }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button({ onPlay(item.u) }, Modifier.tv(pill).focusRequester(fr)) {
+                            Text(if (saved > 5000) "▶ Reprendre à ${fmt(saved)}" else "▶ Lecture")
+                        }
+                        if (saved > 5000) OutlinedButton({ res.edit().remove("pos:" + item.u).apply(); onPlay(item.u) }, Modifier.tv(pill)) {
+                            Text("Depuis le début")
+                        }
+                    }
                 }
                 if (item.sid != null) {
-                    Spacer(Modifier.height(14.dp))
+                    if (lastIdx >= 0) {
+                        val e = eps[lastIdx]
+                        Spacer(Modifier.height(10.dp))
+                        Button({ onEpisode(eps, lastIdx) }, Modifier.tv(pill).focusRequester(fr)) { Text("▶ Reprendre : S${e.season} E${e.num}") }
+                    }
+                    if (seasons.isNotEmpty()) {
+                        Spacer(Modifier.height(14.dp))
+                        Text("SAISON", fontSize = 11.sp, color = Color(0xFF8B90A3))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+                            items(seasons) { s ->
+                                Button(
+                                    onClick = { seasonSel = s }, modifier = Modifier.tv(pill),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (s == cur) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                                        contentColor = Color.White
+                                    )
+                                ) { Text(if (s == 0) "Spéciaux" else "Saison $s", maxLines = 1) }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
                     Text("ÉPISODES", fontSize = 11.sp, color = Color(0xFF8B90A3))
                 }
             }
             if (item.sid != null) {
-                items(info?.eps ?: emptyList()) { (t, u) ->
+                items(shown) { e ->
+                    val sv = res.getLong("pos:" + e.url, 0L)
                     Text(
-                        t, Modifier.fillMaxWidth().padding(vertical = 2.dp).tv().clickable { onPlay(u) }.padding(12.dp),
+                        "E${e.num} — ${e.title}" + if (sv > 5000) "   ⏵ ${fmt(sv)}" else "",
+                        Modifier.fillMaxWidth().padding(vertical = 2.dp).tv().clickable { onEpisode(eps, eps.indexOf(e)) }.padding(12.dp),
                         fontSize = 14.sp
                     )
                 }
@@ -405,8 +499,9 @@ fun DetailScreen(item: Item, info: Info?, tv: Boolean, notes: SharedPreferences,
 
 @Composable
 fun Home(
-    d: Data, hs: HomeState, ex: ExoPlayer,
-    onLive: (String) -> Unit, onVod: (String) -> Unit, onStop: () -> Unit, out: () -> Unit
+    d: Data, hs: HomeState, ex: ExoPlayer, res: SharedPreferences,
+    onLive: (String) -> Unit, onVod: (String) -> Unit, onEpisode: (List<Ep>, Int, String) -> Unit,
+    onStop: () -> Unit, out: () -> Unit
 ) {
     val ctx = LocalContext.current
     val tv = remember { isTv(ctx) }
@@ -437,7 +532,11 @@ fun Home(
 
     val dt = hs.detail
     if (dt != null) {
-        DetailScreen(dt, hs.info, tv, notes, onVod, onBack = { hs.detail = null; hs.info = null })
+        DetailScreen(
+            dt, hs.info, tv, notes, res, onVod,
+            onEpisode = { l, i -> onEpisode(l, i, dt.n) },
+            onBack = { hs.detail = null; hs.info = null }
+        )
     } else if (!hs.inSection) {
         val fr = remember { FocusRequester() }
         LaunchedEffect(Unit) { try { fr.requestFocus() } catch (e: Exception) { } }
@@ -543,7 +642,10 @@ fun Home(
 }
 
 @Composable
-fun FullPlayer(ex: ExoPlayer, onBack: () -> Unit) {
+fun FullPlayer(
+    ex: ExoPlayer, title: String, hasNext: Boolean, hasPrev: Boolean,
+    onNext: () -> Unit, onPrev: () -> Unit, onTick: () -> Unit, onBack: () -> Unit
+) {
     val ctx = LocalContext.current
     val fr = remember { FocusRequester() }
     var pending by remember { mutableIntStateOf(0) }
@@ -554,6 +656,9 @@ fun FullPlayer(ex: ExoPlayer, onBack: () -> Unit) {
     var dur by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(ex.playWhenReady) }
     var tracks by remember { mutableStateOf(ex.currentTracks) }
+    val nextCb by rememberUpdatedState(onNext)
+    val tickCb by rememberUpdatedState(onTick)
+    val hasNextNow by rememberUpdatedState(hasNext)
 
     DisposableEffect(Unit) {
         val a = ctx as? Activity
@@ -561,14 +666,21 @@ fun FullPlayer(ex: ExoPlayer, onBack: () -> Unit) {
         val l = object : Player.Listener {
             override fun onTracksChanged(t: Tracks) { tracks = t }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { playing = playWhenReady }
+            override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED && hasNextNow) nextCb() }
         }
         ex.addListener(l)
         onDispose { ex.removeListener(l); a?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
     LaunchedEffect(Unit) {
-        while (true) { pos = ex.currentPosition; dur = ex.duration.coerceAtLeast(0L); delay(400) }
+        var n = 0
+        while (true) {
+            pos = ex.currentPosition; dur = ex.duration.coerceAtLeast(0L)
+            n++; if (n % 12 == 0) tickCb()
+            delay(400)
+        }
     }
     LaunchedEffect(token) { showUi = true; delay(4000); showUi = false }
+    LaunchedEffect(title) { pending = 0 }
     LaunchedEffect(audioMenu) { if (!audioMenu) { try { fr.requestFocus() } catch (e: Exception) { } } }
 
     val seekable = dur > 0 && !ex.isCurrentMediaItemLive
@@ -590,7 +702,10 @@ fun FullPlayer(ex: ExoPlayer, onBack: () -> Unit) {
                         if (pending != 0) { seekBy(pending); pending = 0 } else toggle()
                         poke(); true
                     }
-                    Key.DirectionUp, Key.DirectionDown -> { audioMenu = true; true }
+                    Key.DirectionUp -> { audioMenu = true; true }
+                    Key.DirectionDown -> { if (hasNext) onNext() else audioMenu = true; true }
+                    Key.MediaNext -> { if (hasNext) onNext(); true }
+                    Key.MediaPrevious -> { if (hasPrev) onPrev(); true }
                     Key.MediaPlayPause -> { toggle(); poke(); true }
                     else -> false
                 }
@@ -603,6 +718,7 @@ fun FullPlayer(ex: ExoPlayer, onBack: () -> Unit) {
 
         if (showUi || pending != 0 || !playing) {
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xB3000000)).padding(16.dp)) {
+                if (title.isNotEmpty()) Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 if (seekable) {
                     LinearProgressIndicator(progress = { (pos.toFloat() / dur).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(4.dp))
@@ -614,13 +730,15 @@ fun FullPlayer(ex: ExoPlayer, onBack: () -> Unit) {
                     )
                 } else Text("EN DIRECT", color = Color.White, fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (hasPrev) TextButton({ onPrev() }) { Text("⏮", color = Color.White) }
                     if (seekable) TextButton({ seekBy(-30); poke() }) { Text("−30 s", color = Color.White) }
-                    TextButton({ toggle(); poke() }) { Text(if (playing) "⏸ Pause" else "▶ Lecture", color = Color.White) }
+                    TextButton({ toggle(); poke() }) { Text(if (playing) "⏸" else "▶", color = Color.White) }
                     if (seekable) TextButton({ seekBy(30); poke() }) { Text("+30 s", color = Color.White) }
+                    if (hasNext) TextButton({ onNext() }) { Text("⏭ Suivant", color = Color.White) }
                     TextButton({ audioMenu = true }) { Text("Audio", color = Color.White) }
                 }
                 Text(
-                    if (seekable) "◀ ▶ ±30 s · OK valider · ▲ Audio" else "▲ Audio",
+                    (if (seekable) "◀ ▶ ±30 s · OK valider · ▲ Audio" else "▲ Audio") + (if (hasNext) " · ▼ Épisode suivant" else ""),
                     color = Color(0xFF8B90A3), fontSize = 12.sp
                 )
             }
