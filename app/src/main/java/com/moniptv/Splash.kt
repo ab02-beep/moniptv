@@ -17,6 +17,9 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -46,14 +49,22 @@ fun Splash(onEnd: () -> Unit) {
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Canvas(Modifier.size(120.dp).scale(0.4f + 0.6f * logo.value).alpha(logo.value)) {
-                drawRoundRect(Color(0xFFE50914), cornerRadius = CornerRadius(size.width * 0.2f))
-                val p = Path().apply {
-                    moveTo(size.width * 0.38f, size.height * 0.28f)
-                    lineTo(size.width * 0.38f, size.height * 0.72f)
-                    lineTo(size.width * 0.74f, size.height * 0.5f)
+                val w = size.width
+                drawRoundRect(Color(0xFF0B0D14), cornerRadius = CornerRadius(w * 0.22f))
+                drawRoundRect(Color(0xFF2A3042), cornerRadius = CornerRadius(w * 0.22f), style = Stroke(width = 3f))
+                val a = Path().apply {
+                    moveTo(w * 0.27f, w * 0.82f)
+                    lineTo(w * 0.5f, w * 0.22f)
+                    lineTo(w * 0.73f, w * 0.82f)
+                }
+                drawPath(a, Color(0xFFE50914), style = Stroke(width = w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                val t = Path().apply {
+                    moveTo(w * 0.42f, w * 0.64f)
+                    lineTo(w * 0.42f, w * 0.78f)
+                    lineTo(w * 0.58f, w * 0.71f)
                     close()
                 }
-                drawPath(p, Color.White)
+                drawPath(t, Color.White)
             }
             Spacer(Modifier.height(24.dp))
             Row(Modifier.alpha(txt.value).offset(y = ((1f - txt.value) * 20f).dp)) {
