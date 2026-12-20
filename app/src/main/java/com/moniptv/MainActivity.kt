@@ -62,7 +62,10 @@ import java.net.URL
 import java.util.Locale
 import kotlin.math.abs
 
-data class Item(val n: String, val i: String?, val c: String, val u: String? = null, val sid: Int? = null, val id: String? = null)
+data class Item(
+    val n: String, val i: String?, val c: String, val u: String? = null, val sid: Int? = null,
+    val id: String? = null, val rating: Double = 0.0, val added: Long = 0L
+)
 data class Cat(val id: String, val name: String)
 data class Info(val plot: String, val rating: String, val meta: String, val eps: List<Pair<String, String>>)
 class Data(val items: List<List<Item>>, val cats: List<List<Cat>>, val cred: Triple<String, String, String>?)
@@ -72,6 +75,7 @@ class HomeState {
     var inSection by mutableStateOf(false)
     var cat by mutableStateOf("")
     var q by mutableStateOf("")
+    var sort by mutableIntStateOf(0)
     var liveUrl by mutableStateOf<String?>(null)
     var fs by mutableStateOf(false)
     var fsLive by mutableStateOf(false)
@@ -104,9 +108,20 @@ suspend fun xtream(srv: String, u: String, p: String): Data {
     val live = list(d[1]) { Item(it.optString("name"), it.optString("stream_icon"), it.optString("category_id"), "$srv/live/$u/$p/${it.optString("stream_id")}.m3u8") }
     val vod = list(d[3]) {
         val e = it.optString("container_extension").ifEmpty { "mp4" }
-        Item(it.optString("name"), it.optString("stream_icon"), it.optString("category_id"), "$srv/movie/$u/$p/${it.optString("stream_id")}.$e", id = it.optString("stream_id"))
+        Item(
+            it.optString("name"), it.optString("stream_icon"), it.optString("category_id"),
+            "$srv/movie/$u/$p/${it.optString("stream_id")}.$e", id = it.optString("stream_id"),
+            rating = it.optString("rating").toDoubleOrNull() ?: 0.0,
+            added = it.optString("added").toLongOrNull() ?: 0L
+        )
     }
-    val ser = list(d[5]) { Item(it.optString("name"), it.optString("cover"), it.optString("category_id"), sid = it.optInt("series_id")) }
+    val ser = list(d[5]) {
+        Item(
+            it.optString("name"), it.optString("cover"), it.optString("category_id"), sid = it.optInt("series_id"),
+            rating = it.optString("rating").toDoubleOrNull() ?: 0.0,
+            added = it.optString("last_modified").toLongOrNull() ?: 0L
+        )
+    }
     return Data(listOf(live, vod, ser), listOf(cats(d[0]), cats(d[2]), cats(d[4])), Triple(srv, u, p))
 }
 
@@ -397,11 +412,21 @@ fun Home(
     val tv = remember { isTv(ctx) }
     val notes = remember { ctx.getSharedPreferences("notes", 0) }
     val pill = RoundedCornerShape(50)
+    val gold = Color(0xFFFFC107)
     val sc = rememberCoroutineScope()
     val tab = hs.tab
-    val list = remember(tab, hs.cat, hs.q) { d.items[tab].filter { (hs.cat.isEmpty() || it.c == hs.cat) && (hs.q.isEmpty() || it.n.contains(hs.q, true)) } }
+    val list = remember(tab, hs.cat, hs.q, hs.sort, hs.detail) {
+        val base = d.items[tab].filter { (hs.cat.isEmpty() || it.c == hs.cat) && (hs.q.isEmpty() || it.n.contains(hs.q, true)) }
+        when (hs.sort) {
+            1 -> base.sortedByDescending { it.rating }
+            2 -> base.sortedByDescending { notes.getInt("n:" + it.n, 0) }
+            3 -> base.sortedByDescending { it.added }
+            else -> base
+        }
+    }
     val names = listOf("Direct", "Films", "Séries")
     val labels = listOf("📺 Direct", "🎬 Films", "🍿 Séries")
+    val sortNames = listOf("Par défaut", "Meilleure note", "Mes notes", "Ajouts récents")
     val fs = if (tv) 16 else 13
 
     fun leave() {
@@ -418,7 +443,7 @@ fun Home(
         LaunchedEffect(Unit) { try { fr.requestFocus() } catch (e: Exception) { } }
         val card: @Composable (Int) -> Unit = { i ->
             MenuCard(labels[i], tv, if (i == 0) Modifier.focusRequester(fr) else Modifier) {
-                hs.tab = i; hs.cat = ""; hs.q = ""; hs.resetScroll(); hs.cats = LazyListState(); hs.inSection = true
+                hs.tab = i; hs.cat = ""; hs.q = ""; hs.sort = 0; hs.resetScroll(); hs.cats = LazyListState(); hs.inSection = true
             }
         }
         Column(
@@ -464,6 +489,12 @@ fun Home(
                     hs.q, { hs.q = it; hs.resetScroll() }, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                     placeholder = { Text("Rechercher…") }, singleLine = true
                 )
+                if (tab != 0) {
+                    TextButton(
+                        onClick = { hs.sort = (hs.sort + 1) % 4; hs.resetScroll() },
+                        modifier = Modifier.padding(horizontal = 4.dp).tv(pill)
+                    ) { Text("Tri : ${sortNames[hs.sort]} ▾", fontSize = if (tv) 15.sp else 13.sp) }
+                }
                 if (tab == 0) {
                     LazyColumn(Modifier.fillMaxSize(), state = hs.live, contentPadding = PaddingValues(8.dp)) {
                         items(list) { it ->
@@ -481,14 +512,26 @@ fun Home(
                                 hs.detail = it; hs.info = null
                                 sc.launch { hs.info = try { loadInfo(d.cred, it) } catch (e: Exception) { Info("", "", "", emptyList()) } }
                             }) {
-                                AsyncImage(
-                                    model = it.i, contentDescription = null,
-                                    modifier = Modifier.fillMaxWidth().aspectRatio(0.67f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF161A26)),
-                                    contentScale = ContentScale.Crop
-                                )
+                                Box {
+                                    AsyncImage(
+                                        model = it.i, contentDescription = null,
+                                        modifier = Modifier.fillMaxWidth().aspectRatio(0.67f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF161A26)),
+                                        contentScale = ContentScale.Crop
+                                    )
+                                    if (it.rating > 0) Text(
+                                        "★ " + "%.1f".format(it.rating), color = gold, fontSize = if (tv) 13.sp else 11.sp, fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
+                                            .background(Color(0xCC000000), RoundedCornerShape(6.dp)).padding(horizontal = 5.dp, vertical = 2.dp)
+                                    )
+                                    if (my > 0) Text(
+                                        "Moi ★$my", color = Color.White, fontSize = if (tv) 12.sp else 10.sp, fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.align(Alignment.TopStart).padding(4.dp)
+                                            .background(Color(0xCCE50914), RoundedCornerShape(6.dp)).padding(horizontal = 5.dp, vertical = 2.dp)
+                                    )
+                                }
                                 Text(
-                                    it.n + if (my > 0) "  ★$my" else "",
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = if (tv) 15.sp else 11.sp, modifier = Modifier.padding(top = 4.dp)
+                                    it.n, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    fontSize = if (tv) 15.sp else 11.sp, modifier = Modifier.padding(top = 4.dp)
                                 )
                             }
                         }
