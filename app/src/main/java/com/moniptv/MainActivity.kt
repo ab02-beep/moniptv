@@ -74,6 +74,7 @@ data class Cat(val id: String, val name: String)
 data class Ep(val season: Int, val num: Int, val title: String, val url: String)
 data class Info(val plot: String, val rating: String, val meta: String, val eps: List<Ep>)
 class Data(val items: List<List<Item>>, val cats: List<List<Cat>>, val cred: Triple<String, String, String>?)
+class Hist(val type: String, val title: String, val sub: String, val img: String, val url: String, val ts: Long)
 
 class HomeState {
     var tab by mutableIntStateOf(0)
@@ -89,11 +90,31 @@ class HomeState {
     var epList by mutableStateOf<List<Ep>>(emptyList())
     var epIndex by mutableIntStateOf(-1)
     var epSeries by mutableStateOf("")
+    var epImage by mutableStateOf("")
+    var curTitle by mutableStateOf("")
+    var curImg by mutableStateOf("")
     var curUrl by mutableStateOf<String?>(null)
     var grid by mutableStateOf(LazyGridState())
     var live by mutableStateOf(LazyListState())
     var cats by mutableStateOf(LazyListState())
     fun resetScroll() { grid = LazyGridState(); live = LazyListState() }
+}
+
+fun loadHist(h: SharedPreferences): List<Hist> {
+    val a = try { JSONArray(h.getString("l", "[]")) } catch (e: Exception) { JSONArray() }
+    return (0 until a.length()).map {
+        val o = a.getJSONObject(it)
+        Hist(o.optString("t"), o.optString("n"), o.optString("s"), o.optString("i"), o.optString("u"), o.optLong("ts"))
+    }
+}
+
+fun addHist(h: SharedPreferences, e: Hist) {
+    val old = loadHist(h).filter { if (e.type == "episode") !(it.type == "episode" && it.title == e.title) else it.url != e.url }
+    val a = JSONArray()
+    (listOf(e) + old).take(30).forEach {
+        a.put(JSONObject().put("t", it.type).put("n", it.title).put("s", it.sub).put("i", it.img).put("u", it.url).put("ts", it.ts))
+    }
+    h.edit().putString("l", a.toString()).apply()
 }
 
 suspend fun http(u: String): String = withContext(Dispatchers.IO) {
@@ -241,6 +262,7 @@ fun App() {
     val ctx = LocalContext.current
     val sp = remember { ctx.getSharedPreferences("iptv", 0) }
     val res = remember { ctx.getSharedPreferences("resume", 0) }
+    val hist = remember { ctx.getSharedPreferences("history", 0) }
     val sc = rememberCoroutineScope()
     var data by remember { mutableStateOf<Data?>(null) }
     var err by remember { mutableStateOf("") }
@@ -264,7 +286,10 @@ fun App() {
         val dur = ex.duration; val pos = ex.currentPosition
         if (dur <= 0 || ex.isCurrentMediaItemLive) return
         if (pos < 5000 || pos > dur - 30000) res.edit().remove("pos:$u").apply()
-        else res.edit().putLong("pos:$u", pos).apply()
+        else res.edit().putLong("pos:$u", pos).putLong("dur:$u", dur).apply()
+    }
+    fun record(type: String, title: String, sub: String, img: String, url: String) {
+        if (title.isNotBlank()) addHist(hist, Hist(type, title, sub, img, url, System.currentTimeMillis()))
     }
     fun start(u: String, resume: Boolean) {
         val p = if (resume) res.getLong("pos:$u", 0L) else 0L
@@ -278,6 +303,7 @@ fun App() {
         saveRes()
         hs.epIndex = i
         res.edit().putString("last:" + hs.epSeries, e.url).apply()
+        record("episode", hs.epSeries, "S${e.season} E${e.num}", hs.epImage, e.url)
         hs.fsLive = false; hs.fs = true
         start(e.url, true)
     }
@@ -321,7 +347,11 @@ fun App() {
             Home(
                 d, hs, ex, res,
                 onLive = { u -> if (hs.liveUrl == u) { hs.fsLive = true; hs.fs = true } else { hs.liveUrl = u; start(u, false) } },
-                onVod = { u -> hs.epList = emptyList(); hs.epIndex = -1; hs.fsLive = false; hs.fs = true; start(u, true) },
+                onVod = { u ->
+                    hs.epList = emptyList(); hs.epIndex = -1; hs.fsLive = false; hs.fs = true
+                    record("movie", hs.curTitle, "", hs.curImg, u)
+                    start(u, true)
+                },
                 onEpisode = { l, i, name -> hs.epList = l; hs.epSeries = name; playEp(i) },
                 onStop = { hs.liveUrl = null; stop() },
                 out = { hs.liveUrl = null; hs.inSection = false; hs.detail = null; hs.info = null; stop(); data = null }
@@ -368,11 +398,11 @@ fun CatRow(name: String, on: Boolean, fs: Int, click: () -> Unit) {
 @Composable
 fun MenuCard(label: String, tv: Boolean, modifier: Modifier = Modifier, click: () -> Unit) {
     val sh = RoundedCornerShape(16.dp)
-    val size = if (tv) modifier.size(width = 220.dp, height = 140.dp) else modifier.fillMaxWidth().height(90.dp)
+    val size = if (tv) modifier.size(width = 200.dp, height = 140.dp) else modifier.fillMaxWidth().height(76.dp)
     Box(
         size.tv(sh).clip(sh).background(MaterialTheme.colorScheme.surface).clickable(onClick = click),
         contentAlignment = Alignment.Center
-    ) { Text(label, fontSize = if (tv) 26.sp else 22.sp, fontWeight = FontWeight.Bold) }
+    ) { Text(label, fontSize = if (tv) 24.sp else 21.sp, fontWeight = FontWeight.Bold) }
 }
 
 @Composable
@@ -390,6 +420,59 @@ fun ChannelRow(item: Item, playing: Boolean, tv: Boolean, click: () -> Unit) {
             item.n, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = if (tv) 17.sp else 13.sp,
             color = if (playing) MaterialTheme.colorScheme.primary else Color.White
         )
+    }
+}
+
+@Composable
+fun Recents(
+    hist: List<Hist>, res: SharedPreferences, tv: Boolean,
+    onOpen: (Hist) -> Unit, onClear: () -> Unit, onBack: () -> Unit
+) {
+    val pill = RoundedCornerShape(50)
+    val sh = RoundedCornerShape(10.dp)
+    val gold = Color(0xFFFFC107)
+    Column(Modifier.fillMaxSize().padding(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = onBack, modifier = Modifier.tv(pill),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = Color.White)
+            ) { Text("◀ Menu", maxLines = 1) }
+            Text("RÉCENTS", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+            if (hist.isNotEmpty()) TextButton(onClear, Modifier.tv(pill)) { Text("Effacer") }
+        }
+        if (hist.isEmpty()) {
+            Text("Rien pour l'instant. Les films et séries que tu regardes apparaîtront ici.", color = Color(0xFF8B90A3), modifier = Modifier.padding(16.dp))
+        } else {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
+                items(hist) { e ->
+                    val pos = res.getLong("pos:" + e.url, 0L)
+                    val dur = res.getLong("dur:" + e.url, 0L)
+                    val partial = pos > 5000 && dur > 0
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 3.dp).tv(sh).clip(sh).background(Color(0xFF161A26))
+                            .clickable { onOpen(e) }.padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AsyncImage(
+                            model = e.img.ifEmpty { null }, contentDescription = null,
+                            modifier = Modifier.width(if (tv) 80.dp else 56.dp).aspectRatio(0.67f).clip(RoundedCornerShape(8.dp)).background(Color(0xFF0B0D14)),
+                            contentScale = ContentScale.Crop
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(e.title, fontSize = if (tv) 18.sp else 14.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (e.sub.isNotEmpty()) Text(e.sub, fontSize = 13.sp, color = Color(0xFFB0B5C8))
+                            if (partial) {
+                                LinearProgressIndicator(progress = { (pos.toFloat() / dur).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+                                Text("À continuer · ${fmt(pos)} / ${fmt(dur)}", fontSize = 12.sp, color = gold, modifier = Modifier.padding(top = 2.dp))
+                            } else {
+                                Text("Terminé", fontSize = 12.sp, color = Color(0xFF8B90A3), modifier = Modifier.padding(top = 4.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -506,21 +589,25 @@ fun Home(
     val ctx = LocalContext.current
     val tv = remember { isTv(ctx) }
     val notes = remember { ctx.getSharedPreferences("notes", 0) }
+    val histPrefs = remember { ctx.getSharedPreferences("history", 0) }
+    var histTick by remember { mutableIntStateOf(0) }
     val pill = RoundedCornerShape(50)
     val gold = Color(0xFFFFC107)
     val sc = rememberCoroutineScope()
     val tab = hs.tab
     val list = remember(tab, hs.cat, hs.q, hs.sort, hs.detail) {
-        val base = d.items[tab].filter { (hs.cat.isEmpty() || it.c == hs.cat) && (hs.q.isEmpty() || it.n.contains(hs.q, true)) }
-        when (hs.sort) {
-            1 -> base.sortedByDescending { it.rating }
-            2 -> base.sortedByDescending { notes.getInt("n:" + it.n, 0) }
-            3 -> base.sortedByDescending { it.added }
-            else -> base
+        if (tab > 2) emptyList<Item>() else {
+            val base = d.items[tab].filter { (hs.cat.isEmpty() || it.c == hs.cat) && (hs.q.isEmpty() || it.n.contains(hs.q, true)) }
+            when (hs.sort) {
+                1 -> base.sortedByDescending { it.rating }
+                2 -> base.sortedByDescending { notes.getInt("n:" + it.n, 0) }
+                3 -> base.sortedByDescending { it.added }
+                else -> base
+            }
         }
     }
-    val names = listOf("Direct", "Films", "Séries")
-    val labels = listOf("📺 Direct", "🎬 Films", "🍿 Séries")
+    val names = listOf("Direct", "Films", "Séries", "Récents")
+    val labels = listOf("📺 Direct", "🎬 Films", "🍿 Séries", "⏯ Récents")
     val sortNames = listOf("Par défaut", "Meilleure note", "Mes notes", "Ajouts récents")
     val fs = if (tv) 16 else 13
 
@@ -533,8 +620,9 @@ fun Home(
     val dt = hs.detail
     if (dt != null) {
         DetailScreen(
-            dt, hs.info, tv, notes, res, onVod,
-            onEpisode = { l, i -> onEpisode(l, i, dt.n) },
+            dt, hs.info, tv, notes, res,
+            onPlay = { u -> hs.curTitle = dt.n; hs.curImg = dt.i ?: ""; onVod(u) },
+            onEpisode = { l, i -> hs.epImage = dt.i ?: ""; onEpisode(l, i, dt.n) },
             onBack = { hs.detail = null; hs.info = null }
         )
     } else if (!hs.inSection) {
@@ -550,12 +638,32 @@ fun Home(
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
         ) {
             Row { Text("Mon", fontSize = 44.sp, fontWeight = FontWeight.Bold); Text("IPTV", fontSize = 44.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary) }
-            Spacer(Modifier.height(28.dp))
-            if (tv) Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) { for (i in 0..2) card(i) }
-            else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { for (i in 0..2) card(i) }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(24.dp))
+            if (tv) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) { for (i in 0..3) card(i) }
+            else Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { for (i in 0..3) card(i) }
+            Spacer(Modifier.height(16.dp))
             TextButton(out, Modifier.tv(pill)) { Text("Quitter") }
         }
+    } else if (tab == 3) {
+        val hist = remember(histTick) { loadHist(histPrefs) }
+        Recents(
+            hist, res, tv,
+            onOpen = { e ->
+                if (e.type == "movie") {
+                    hs.curTitle = e.title; hs.curImg = e.img; onVod(e.url)
+                } else {
+                    sc.launch {
+                        val s = d.items[2].firstOrNull { it.n == e.title }
+                        val eps = if (s != null) try { loadInfo(d.cred, s).eps } catch (x: Exception) { emptyList() } else emptyList()
+                        val idx = eps.indexOfFirst { it.url == e.url }
+                        if (idx >= 0) { hs.epImage = e.img; onEpisode(eps, idx, e.title) }
+                        else { hs.curTitle = e.title; hs.curImg = e.img; onVod(e.url) }
+                    }
+                }
+            },
+            onClear = { histPrefs.edit().clear().apply(); histTick++ },
+            onBack = { leave() }
+        )
     } else {
         Row(Modifier.fillMaxSize()) {
             Column(Modifier.width(if (tv) 260.dp else 150.dp).fillMaxHeight().background(Color(0xFF10131D)).padding(8.dp)) {
