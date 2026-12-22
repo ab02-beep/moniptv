@@ -60,6 +60,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -127,6 +128,8 @@ fun mediaItemFor(u: String, cast: Boolean): MediaItem {
 }
 
 fun errHint(e: PlaybackException): String {
+    val f = (e as? ExoPlaybackException)?.rendererFormat
+    val det = if (f != null) " [" + (f.sampleMimeType ?: "?") + (if (f.width > 0) " ${f.width}x${f.height}" else "") + "]" else ""
     val msg = when (e.errorCode) {
         PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
         PlaybackException.ERROR_CODE_DECODING_FAILED,
@@ -139,7 +142,7 @@ fun errHint(e: PlaybackException): String {
         PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED -> "Format de fichier non reconnu."
         else -> "Erreur de lecture."
     }
-    return "$msg (${e.errorCodeName})"
+    return "$msg (${e.errorCodeName})$det"
 }
 
 fun loadHist(h: SharedPreferences): List<Hist> {
