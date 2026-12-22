@@ -5,7 +5,6 @@ import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -46,10 +45,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.mediarouter.app.MediaRouteButton
+import androidx.media3.cast.CastPlayer
+import androidx.media3.cast.SessionAvailabilityListener
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -60,6 +64,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.google.android.gms.cast.framework.CastButtonFactory
+import com.google.android.gms.cast.framework.CastContext
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -97,10 +103,27 @@ class HomeState {
     var curImg by mutableStateOf("")
     var curUrl by mutableStateOf<String?>(null)
     var err by mutableStateOf("")
+    var castName by mutableStateOf("")
     var grid by mutableStateOf(LazyGridState())
     var live by mutableStateOf(LazyListState())
     var cats by mutableStateOf(LazyListState())
     fun resetScroll() { grid = LazyGridState(); live = LazyListState() }
+}
+
+fun mediaItemFor(u: String, cast: Boolean): MediaItem {
+    val path = u.substringBefore('?').lowercase()
+    val mt = when {
+        path.endsWith(".m3u8") -> MimeTypes.APPLICATION_M3U8
+        path.endsWith(".mp4") || path.endsWith(".m4v") -> MimeTypes.VIDEO_MP4
+        path.endsWith(".mkv") -> MimeTypes.VIDEO_MATROSKA
+        path.endsWith(".webm") -> MimeTypes.VIDEO_WEBM
+        path.endsWith(".ts") -> MimeTypes.VIDEO_MP2T
+        cast -> MimeTypes.VIDEO_MP4
+        else -> null
+    }
+    val b = MediaItem.Builder().setUri(u)
+    if (mt != null) b.setMimeType(mt)
+    return b.build()
 }
 
 fun errHint(e: PlaybackException): String {
@@ -108,7 +131,7 @@ fun errHint(e: PlaybackException): String {
         PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
         PlaybackException.ERROR_CODE_DECODING_FAILED,
         PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
-        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> "Cette TV ne sait pas décoder cette vidéo (codec ou résolution)."
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> "Cet appareil ne sait pas décoder cette vidéo (codec ou résolution)."
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Problème de connexion au serveur."
         PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "Le serveur a refusé la vidéo."
@@ -265,7 +288,7 @@ fun audioOptions(t: Tracks): List<AOpt> {
     return r
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
         setContent {
@@ -274,6 +297,14 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+@Composable
+fun CastButton() {
+    AndroidView(
+        factory = { c -> MediaRouteButton(c).also { CastButtonFactory.setUpMediaRouteButton(c.applicationContext, it) } },
+        modifier = Modifier.size(48.dp)
+    )
 }
 
 @Composable
@@ -293,27 +324,61 @@ fun App() {
     var murl by remember { mutableStateOf(sp.getString("m3u", "")!!) }
     val pill = RoundedCornerShape(50)
     val hs = remember { HomeState() }
-    val ex = remember {
+    val local = remember {
         val f = DefaultHttpDataSource.Factory().setUserAgent("VLC/3.0.18").setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(20000).setReadTimeoutMs(30000)
         val rf = DefaultRenderersFactory(ctx)
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         ExoPlayer.Builder(ctx, rf).setMediaSourceFactory(DefaultMediaSourceFactory(f)).build()
     }
-    DisposableEffect(Unit) {
+    val onTv = remember { isTv(ctx) }
+    val castCtx = remember { if (onTv) null else try { CastContext.getSharedInstance(ctx) } catch (e: Throwable) { null } }
+    val castPlayer = remember { try { castCtx?.let { CastPlayer(it) } } catch (e: Throwable) { null } }
+    var cur by remember { mutableStateOf<Player>(local) }
+
+    fun switchTo(np: Player) {
+        val old = cur
+        if (old === np) return
+        val item = old.currentMediaItem
+        val pos = old.currentPosition
+        val play = old.playWhenReady
+        old.stop(); old.clearMediaItems()
+        cur = np
+        if (item != null) {
+            val u = item.localConfiguration?.uri?.toString()
+            val mi = if (u != null) mediaItemFor(u, np === castPlayer) else item
+            np.setMediaItem(mi, pos); np.prepare(); np.playWhenReady = play
+        }
+    }
+
+    DisposableEffect(Unit) { onDispose { local.release() } }
+    DisposableEffect(castPlayer) {
+        val cp = castPlayer
+        if (cp != null) {
+            cp.setSessionAvailabilityListener(object : SessionAvailabilityListener {
+                override fun onCastSessionAvailable() {
+                    hs.castName = castCtx?.sessionManager?.currentCastSession?.castDevice?.friendlyName ?: "la TV"
+                    switchTo(cp)
+                }
+                override fun onCastSessionUnavailable() { hs.castName = ""; switchTo(local) }
+            })
+        }
+        onDispose { cp?.setSessionAvailabilityListener(null); cp?.release() }
+    }
+    DisposableEffect(cur) {
         val l = object : Player.Listener {
             override fun onPlayerError(e: PlaybackException) { hs.err = errHint(e) }
             override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_READY) hs.err = "" }
         }
-        ex.addListener(l)
-        onDispose { ex.removeListener(l); ex.release() }
+        cur.addListener(l)
+        onDispose { cur.removeListener(l) }
     }
 
     fun saveRes() {
         val u = hs.curUrl ?: return
         if (hs.fsLive || u == hs.liveUrl) return
-        val dur = ex.duration; val pos = ex.currentPosition
-        if (dur <= 0 || ex.isCurrentMediaItemLive) return
+        val dur = cur.duration; val pos = cur.currentPosition
+        if (dur <= 0 || cur.isCurrentMediaItemLive) return
         if (pos < 5000 || pos > dur - 30000) res.edit().remove("pos:$u").apply()
         else res.edit().putLong("pos:$u", pos).putLong("dur:$u", dur).apply()
     }
@@ -323,10 +388,10 @@ fun App() {
     fun start(u: String, resume: Boolean) {
         val p = if (resume) res.getLong("pos:$u", 0L) else 0L
         hs.curUrl = u; hs.err = ""
-        ex.setMediaItem(MediaItem.fromUri(u), if (p > 5000) p else 0L)
-        ex.prepare(); ex.playWhenReady = true
+        cur.setMediaItem(mediaItemFor(u, cur === castPlayer), if (p > 5000) p else 0L)
+        cur.prepare(); cur.playWhenReady = true
     }
-    fun stop() { ex.stop(); ex.clearMediaItems(); hs.err = "" }
+    fun stop() { cur.stop(); cur.clearMediaItems(); hs.err = "" }
     fun playEp(i: Int) {
         val e = hs.epList.getOrNull(i) ?: return
         saveRes()
@@ -339,7 +404,9 @@ fun App() {
 
     val lo = LocalLifecycleOwner.current
     DisposableEffect(lo) {
-        val ob = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) { saveRes(); ex.pause() } }
+        val ob = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_STOP) { saveRes(); if (cur === local) cur.pause() }
+        }
         lo.lifecycle.addObserver(ob)
         onDispose { lo.lifecycle.removeObserver(ob) }
     }
@@ -358,16 +425,18 @@ fun App() {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { if (it != null) { mode = "m"; connect(it) } }
     LaunchedEffect(Unit) { if (mode == "x" && srv.isNotEmpty() && usr.isNotEmpty()) connect() else if (mode == "m" && murl.isNotEmpty()) connect() }
 
+    val castOk = castPlayer != null
     val d = data
     when {
         d != null -> if (hs.fs) {
-            val cur = hs.epList.getOrNull(hs.epIndex)
+            val c = hs.epList.getOrNull(hs.epIndex)
             FullPlayer(
-                ex,
-                title = if (cur != null) "${hs.epSeries} · S${cur.season} E${cur.num}" else "",
+                cur,
+                title = if (c != null) "${hs.epSeries} · S${c.season} E${c.num}" else "",
                 hasNext = hs.epIndex >= 0 && hs.epIndex < hs.epList.size - 1,
                 hasPrev = hs.epIndex > 0,
                 error = hs.err,
+                castOk = castOk, castName = hs.castName,
                 onRetry = { hs.curUrl?.let { start(it, true) } },
                 onNext = { playEp(hs.epIndex + 1) },
                 onPrev = { playEp(hs.epIndex - 1) },
@@ -376,7 +445,7 @@ fun App() {
             )
         } else {
             Home(
-                d, hs, ex, res,
+                d, hs, cur, res, castOk,
                 onLive = { u -> if (hs.liveUrl == u) { hs.fsLive = true; hs.fs = true } else { hs.liveUrl = u; start(u, false) } },
                 onVod = { u ->
                     hs.epList = emptyList(); hs.epIndex = -1; hs.fsLive = false; hs.fs = true
@@ -613,7 +682,7 @@ fun DetailScreen(
 
 @Composable
 fun Home(
-    d: Data, hs: HomeState, ex: ExoPlayer, res: SharedPreferences,
+    d: Data, hs: HomeState, ex: Player, res: SharedPreferences, castOk: Boolean,
     onLive: (String) -> Unit, onVod: (String) -> Unit, onEpisode: (List<Ep>, Int, String) -> Unit,
     onStop: () -> Unit, out: () -> Unit
 ) {
@@ -668,7 +737,12 @@ fun Home(
             Modifier.fillMaxSize().padding(horizontal = if (tv) 0.dp else 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
         ) {
-            Row { Text("Mon", fontSize = 44.sp, fontWeight = FontWeight.Bold); Text("IPTV", fontSize = 44.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Mon", fontSize = 44.sp, fontWeight = FontWeight.Bold)
+                Text("IPTV", fontSize = 44.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                if (castOk) { Spacer(Modifier.width(12.dp)); CastButton() }
+            }
+            if (hs.castName.isNotEmpty()) Text("Diffusion vers ${hs.castName}", fontSize = 13.sp, color = gold)
             Spacer(Modifier.height(24.dp))
             if (tv) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) { for (i in 0..3) card(i) }
             else Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { for (i in 0..3) card(i) }
@@ -717,9 +791,15 @@ fun Home(
                     Box(
                         Modifier.fillMaxWidth(if (tv) 0.4f else 1f).padding(8.dp).aspectRatio(16 / 9f).clip(psh).background(Color.Black)
                     ) {
-                        AndroidView({
-                            PlayerView(it).apply { player = ex; useController = false; isFocusable = false; keepScreenOn = true }
-                        }, Modifier.fillMaxSize())
+                        AndroidView(
+                            { PlayerView(it).apply { player = ex; useController = false; isFocusable = false; keepScreenOn = true } },
+                            Modifier.fillMaxSize(),
+                            update = { it.player = ex }
+                        )
+                        if (hs.castName.isNotEmpty()) Text(
+                            "Lecture sur ${hs.castName}", color = Color.White, fontSize = 12.sp,
+                            modifier = Modifier.align(Alignment.Center).padding(8.dp)
+                        )
                         if (hs.err.isNotEmpty()) Text(
                             hs.err, color = Color(0xFFFF6B6B), fontSize = 11.sp,
                             modifier = Modifier.align(Alignment.Center).padding(8.dp)
@@ -786,8 +866,8 @@ fun Home(
 
 @Composable
 fun FullPlayer(
-    ex: ExoPlayer, title: String, hasNext: Boolean, hasPrev: Boolean, error: String, onRetry: () -> Unit,
-    onNext: () -> Unit, onPrev: () -> Unit, onTick: () -> Unit, onBack: () -> Unit
+    ex: Player, title: String, hasNext: Boolean, hasPrev: Boolean, error: String, castOk: Boolean, castName: String,
+    onRetry: () -> Unit, onNext: () -> Unit, onPrev: () -> Unit, onTick: () -> Unit, onBack: () -> Unit
 ) {
     val ctx = LocalContext.current
     val fr = remember { FocusRequester() }
@@ -797,5 +877,133 @@ fun FullPlayer(
     var audioMenu by remember { mutableStateOf(false) }
     var pos by remember { mutableLongStateOf(0L) }
     var dur by remember { mutableLongStateOf(0L) }
-    var playing by remember { mutableStateOf(ex.playWhenReady) }
-    var tracks by remem
+    var playing by remember(ex) { mutableStateOf(ex.playWhenReady) }
+    var tracks by remember(ex) { mutableStateOf(ex.currentTracks) }
+    val nextCb by rememberUpdatedState(onNext)
+    val tickCb by rememberUpdatedState(onTick)
+    val hasNextNow by rememberUpdatedState(hasNext)
+
+    DisposableEffect(Unit) {
+        val a = ctx as? Activity
+        a?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        onDispose { a?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    }
+    DisposableEffect(ex) {
+        val l = object : Player.Listener {
+            override fun onTracksChanged(t: Tracks) { tracks = t }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { playing = playWhenReady }
+            override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED && hasNextNow) nextCb() }
+        }
+        ex.addListener(l)
+        onDispose { ex.removeListener(l) }
+    }
+    LaunchedEffect(ex) {
+        var n = 0
+        while (true) {
+            pos = ex.currentPosition; dur = ex.duration.coerceAtLeast(0L)
+            n++; if (n % 12 == 0) tickCb()
+            delay(400)
+        }
+    }
+    LaunchedEffect(token) { showUi = true; delay(4000); showUi = false }
+    LaunchedEffect(title) { pending = 0 }
+    LaunchedEffect(audioMenu) { if (!audioMenu) { try { fr.requestFocus() } catch (e: Exception) { } } }
+
+    val seekable = dur > 0 && !ex.isCurrentMediaItemLive
+    fun poke() { token++ }
+    fun seekBy(sec: Int) { ex.seekTo((ex.currentPosition + sec * 1000L).coerceIn(0L, if (dur > 0) dur else Long.MAX_VALUE)) }
+    fun toggle() { ex.playWhenReady = !ex.playWhenReady }
+
+    BackHandler { if (pending != 0) pending = 0 else onBack() }
+
+    Box(
+        Modifier.fillMaxSize().background(Color.Black)
+            .focusRequester(fr)
+            .onPreviewKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown) false
+                else when (e.key) {
+                    Key.DirectionLeft -> { if (seekable) pending -= 30; poke(); true }
+                    Key.DirectionRight -> { if (seekable) pending += 30; poke(); true }
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        if (error.isNotEmpty()) onRetry()
+                        else if (pending != 0) { seekBy(pending); pending = 0 } else toggle()
+                        poke(); true
+                    }
+                    Key.DirectionUp -> { audioMenu = true; true }
+                    Key.DirectionDown -> { if (hasNext) onNext() else audioMenu = true; true }
+                    Key.MediaNext -> { if (hasNext) onNext(); true }
+                    Key.MediaPrevious -> { if (hasPrev) onPrev(); true }
+                    Key.MediaPlayPause -> { toggle(); poke(); true }
+                    else -> false
+                }
+            }
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { poke() }
+    ) {
+        AndroidView(
+            { PlayerView(it).apply { player = ex; useController = false; isFocusable = false; keepScreenOn = true } },
+            Modifier.fillMaxSize(),
+            update = { it.player = ex }
+        )
+        if (castName.isNotEmpty()) Text(
+            "Lecture sur $castName", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.align(Alignment.Center)
+        )
+
+        if (showUi || pending != 0 || !playing || error.isNotEmpty()) {
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xB3000000)).padding(16.dp)) {
+                if (error.isNotEmpty()) {
+                    Text(error, color = Color(0xFFFF6B6B), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    TextButton({ onRetry() }) { Text("↻ Réessayer  (OK)", color = Color.White) }
+                }
+                if (title.isNotEmpty()) Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                if (seekable) {
+                    LinearProgressIndicator(progress = { (pos.toFloat() / dur).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(4.dp))
+                    val target = (pos + pending * 1000L).coerceIn(0L, dur)
+                    Text(
+                        if (pending != 0) "${fmt(pos)} → ${fmt(target)}  (${if (pending > 0) "+" else "−"}${abs(pending)} s)  ·  OK pour valider"
+                        else "${fmt(pos)} / ${fmt(dur)}",
+                        color = Color.White, fontSize = 14.sp
+                    )
+                } else Text("EN DIRECT", color = Color.White, fontSize = 14.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (hasPrev) TextButton({ onPrev() }) { Text("⏮", color = Color.White) }
+                    if (seekable) TextButton({ seekBy(-30); poke() }) { Text("−30 s", color = Color.White) }
+                    TextButton({ toggle(); poke() }) { Text(if (playing) "⏸" else "▶", color = Color.White) }
+                    if (seekable) TextButton({ seekBy(30); poke() }) { Text("+30 s", color = Color.White) }
+                    if (hasNext) TextButton({ onNext() }) { Text("⏭ Suivant", color = Color.White) }
+                    TextButton({ audioMenu = true }) { Text("Audio", color = Color.White) }
+                    if (castOk) CastButton()
+                }
+                Text(
+                    (if (seekable) "◀ ▶ ±30 s · OK valider · ▲ Audio" else "▲ Audio") + (if (hasNext) " · ▼ Épisode suivant" else ""),
+                    color = Color(0xFF8B90A3), fontSize = 12.sp
+                )
+            }
+        }
+    }
+
+    if (audioMenu) {
+        val opts = audioOptions(tracks)
+        AlertDialog(
+            onDismissRequest = { audioMenu = false },
+            confirmButton = { TextButton({ audioMenu = false }) { Text("Fermer") } },
+            title = { Text("Langue audio") },
+            text = {
+                if (opts.isEmpty()) Text("Aucune autre piste audio dans ce flux")
+                else LazyColumn {
+                    items(opts) { o ->
+                        Text(
+                            (if (o.sel) "✔ " else "") + o.label,
+                            Modifier.fillMaxWidth().tv().clickable {
+                                ex.trackSelectionParameters = ex.trackSelectionParameters.buildUpon()
+                                    .setOverrideForType(TrackSelectionOverride(o.group.mediaTrackGroup, o.idx)).build()
+                                audioMenu = false
+                            }.padding(12.dp)
+                        )
+                    }
+                }
+            }
+        )
+    }
+}
