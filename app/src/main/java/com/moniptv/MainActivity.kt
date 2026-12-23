@@ -1,47 +1,22 @@
 package com.moniptv
 
-import android.app.Activity
 import android.content.SharedPreferences
-import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Bundle
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -51,20 +26,15 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.mediarouter.app.MediaRouteButton
 import androidx.media3.cast.CastPlayer
 import androidx.media3.cast.SessionAvailabilityListener
-import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.common.TrackSelectionOverride
-import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.PlayerView
-import coil.compose.AsyncImage
 import com.google.android.gms.cast.framework.CastButtonFactory
 import com.google.android.gms.cast.framework.CastContext
 import kotlinx.coroutines.*
@@ -72,8 +42,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.Locale
-import kotlin.math.abs
 
 data class Item(
     val n: String, val i: String?, val c: String, val u: String? = null, val sid: Int? = null,
@@ -265,31 +233,6 @@ fun m3u(t: String): Data {
 fun fmt(ms: Long): String {
     val s = ms / 1000; val h = s / 3600; val m = (s % 3600) / 60; val x = s % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, x) else "%02d:%02d".format(m, x)
-}
-
-class AOpt(val group: Tracks.Group, val idx: Int, val label: String, val sel: Boolean)
-
-fun langName(l: String?, label: String?, n: Int): String {
-    val base = if (!l.isNullOrBlank() && l != "und") {
-        val code = mapOf("fre" to "fra", "ger" to "deu", "dut" to "nld", "chi" to "zho", "gre" to "ell", "cze" to "ces", "per" to "fas", "rum" to "ron")[l] ?: l
-        Locale.forLanguageTag(code).getDisplayLanguage(Locale.FRENCH).replaceFirstChar { it.uppercase() }
-    } else if (!label.isNullOrBlank()) label else "Piste $n"
-    return if (!label.isNullOrBlank() && label != base && !l.isNullOrBlank() && l != "und") "$base ($label)" else base
-}
-
-fun audioOptions(t: Tracks): List<AOpt> {
-    val r = mutableListOf<AOpt>()
-    t.groups.forEach { g ->
-        if (g.type == C.TRACK_TYPE_AUDIO) {
-            for (i in 0 until g.length) {
-                if (g.isTrackSupported(i)) {
-                    val f = g.getTrackFormat(i)
-                    r += AOpt(g, i, langName(f.language, f.label, r.size + 1), g.isTrackSelected(i))
-                }
-            }
-        }
-    }
-    return r
 }
 
 class MainActivity : FragmentActivity() {
@@ -487,240 +430,3 @@ fun App() {
         }
     }
 }
-
-@Composable
-fun CatRow(name: String, on: Boolean, fs: Int, click: () -> Unit) {
-    val sh = RoundedCornerShape(8.dp)
-    Text(
-        name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = fs.sp,
-        color = if (on) Color.White else Color(0xFFB0B5C8),
-        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).tv(sh).clip(sh)
-            .background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent)
-            .clickable(onClick = click).padding(horizontal = 10.dp, vertical = 10.dp)
-    )
-}
-
-@Composable
-fun MenuCard(label: String, tv: Boolean, modifier: Modifier = Modifier, click: () -> Unit) {
-    val sh = RoundedCornerShape(16.dp)
-    val size = if (tv) modifier.size(width = 200.dp, height = 140.dp) else modifier.fillMaxWidth().height(76.dp)
-    Box(
-        size.tv(sh).clip(sh).background(MaterialTheme.colorScheme.surface).clickable(onClick = click),
-        contentAlignment = Alignment.Center
-    ) { Text(label, fontSize = if (tv) 24.sp else 21.sp, fontWeight = FontWeight.Bold) }
-}
-
-@Composable
-fun ChannelRow(item: Item, playing: Boolean, tv: Boolean, click: () -> Unit) {
-    val sh = RoundedCornerShape(8.dp)
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 2.dp).tv(sh).clip(sh)
-            .background(if (playing) Color(0xFF2A1215) else Color(0xFF161A26))
-            .clickable(onClick = click).padding(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        AsyncImage(model = item.i, contentDescription = null, modifier = Modifier.size(if (tv) 56.dp else 40.dp), contentScale = ContentScale.Fit)
-        Spacer(Modifier.width(10.dp))
-        Text(
-            item.n, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = if (tv) 17.sp else 13.sp,
-            color = if (playing) MaterialTheme.colorScheme.primary else Color.White
-        )
-    }
-}
-
-@Composable
-fun Recents(
-    hist: List<Hist>, res: SharedPreferences, tv: Boolean,
-    onOpen: (Hist) -> Unit, onClear: () -> Unit, onBack: () -> Unit
-) {
-    val pill = RoundedCornerShape(50)
-    val sh = RoundedCornerShape(10.dp)
-    val gold = Color(0xFFFFC107)
-    Column(Modifier.fillMaxSize().padding(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = onBack, modifier = Modifier.tv(pill),
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = Color.White)
-            ) { Text("◀ Menu", maxLines = 1) }
-            Text("RÉCENTS", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
-            if (hist.isNotEmpty()) TextButton(onClear, Modifier.tv(pill)) { Text("Effacer") }
-        }
-        if (hist.isEmpty()) {
-            Text("Rien pour l'instant. Les films et séries que tu regardes apparaîtront ici.", color = Color(0xFF8B90A3), modifier = Modifier.padding(16.dp))
-        } else {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
-                items(hist) { e ->
-                    val pos = res.getLong("pos:" + e.url, 0L)
-                    val dur = res.getLong("dur:" + e.url, 0L)
-                    val partial = pos > 5000 && dur > 0
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 3.dp).tv(sh).clip(sh).background(Color(0xFF161A26))
-                            .clickable { onOpen(e) }.padding(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        AsyncImage(
-                            model = e.img.ifEmpty { null }, contentDescription = null,
-                            modifier = Modifier.width(if (tv) 80.dp else 56.dp).aspectRatio(0.67f).clip(RoundedCornerShape(8.dp)).background(Color(0xFF0B0D14)),
-                            contentScale = ContentScale.Crop
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(e.title, fontSize = if (tv) 18.sp else 14.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            if (e.sub.isNotEmpty()) Text(e.sub, fontSize = 13.sp, color = Color(0xFFB0B5C8))
-                            if (partial) {
-                                LinearProgressIndicator(progress = { (pos.toFloat() / dur).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
-                                Text("À continuer · ${fmt(pos)} / ${fmt(dur)}", fontSize = 12.sp, color = gold, modifier = Modifier.padding(top = 2.dp))
-                            } else {
-                                Text("Terminé", fontSize = 12.sp, color = Color(0xFF8B90A3), modifier = Modifier.padding(top = 4.dp))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun DetailScreen(
-    item: Item, info: Info?, tv: Boolean, notes: SharedPreferences, res: SharedPreferences,
-    onPlay: (String) -> Unit, onEpisode: (List<Ep>, Int) -> Unit, onBack: () -> Unit
-) {
-    BackHandler(onBack = onBack)
-    val gold = Color(0xFFFFC107)
-    val pill = RoundedCornerShape(50)
-    val key = "n:" + item.n
-    var mine by remember { mutableIntStateOf(notes.getInt(key, 0)) }
-    val fr = remember { FocusRequester() }
-    LaunchedEffect(Unit) { try { fr.requestFocus() } catch (e: Exception) { } }
-
-    val eps = info?.eps ?: emptyList()
-    val seasons = eps.map { it.season }.distinct().sorted()
-    val lastUrl = res.getString("last:" + item.n, null)
-    val lastIdx = if (lastUrl != null) eps.indexOfFirst { it.url == lastUrl } else -1
-    var seasonSel by remember { mutableStateOf<Int?>(null) }
-    val cur = seasonSel ?: (if (lastIdx >= 0) eps[lastIdx].season else seasons.firstOrNull())
-    val shown = eps.filter { it.season == cur }
-
-    Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        AsyncImage(
-            model = item.i, contentDescription = null,
-            modifier = Modifier.width(if (tv) 240.dp else 110.dp).aspectRatio(0.67f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF161A26)),
-            contentScale = ContentScale.Crop
-        )
-        LazyColumn(Modifier.weight(1f).fillMaxHeight()) {
-            item {
-                Text(item.n, fontSize = if (tv) 28.sp else 18.sp, fontWeight = FontWeight.Bold)
-                val r = info?.rating?.toDoubleOrNull()
-                if (r != null && r > 0) Text("★ $r / 10", color = gold, fontSize = if (tv) 18.sp else 14.sp, modifier = Modifier.padding(top = 4.dp))
-                if (info != null && info.meta.isNotEmpty()) Text(info.meta, color = Color(0xFF8B90A3), fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    when {
-                        info == null -> "Chargement…"
-                        info.plot.isBlank() -> "Pas de résumé disponible."
-                        else -> info.plot
-                    },
-                    fontSize = if (tv) 16.sp else 13.sp
-                )
-                Spacer(Modifier.height(14.dp))
-                Text("MA NOTE", fontSize = 11.sp, color = Color(0xFF8B90A3))
-                Row {
-                    for (n in 1..5) Text(
-                        if (n <= mine) "★" else "☆", fontSize = 32.sp, color = gold,
-                        modifier = Modifier.tv(CircleShape).clickable {
-                            mine = if (mine == n) 0 else n
-                            notes.edit().putInt(key, mine).apply()
-                        }.padding(6.dp)
-                    )
-                }
-                if (item.u != null) {
-                    val saved = res.getLong("pos:" + item.u, 0L)
-                    Spacer(Modifier.height(10.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Button({ onPlay(item.u) }, Modifier.tv(pill).focusRequester(fr)) {
-                            Text(if (saved > 5000) "▶ Reprendre à ${fmt(saved)}" else "▶ Lecture")
-                        }
-                        if (saved > 5000) OutlinedButton({ res.edit().remove("pos:" + item.u).apply(); onPlay(item.u) }, Modifier.tv(pill)) {
-                            Text("Depuis le début")
-                        }
-                    }
-                }
-                if (item.sid != null) {
-                    if (lastIdx >= 0) {
-                        val e = eps[lastIdx]
-                        Spacer(Modifier.height(10.dp))
-                        Button({ onEpisode(eps, lastIdx) }, Modifier.tv(pill).focusRequester(fr)) { Text("▶ Reprendre : S${e.season} E${e.num}") }
-                    }
-                    if (seasons.isNotEmpty()) {
-                        Spacer(Modifier.height(14.dp))
-                        Text("SAISON", fontSize = 11.sp, color = Color(0xFF8B90A3))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 4.dp)) {
-                            items(seasons) { s ->
-                                Button(
-                                    onClick = { seasonSel = s }, modifier = Modifier.tv(pill),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (s == cur) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-                                        contentColor = Color.White
-                                    )
-                                ) { Text(if (s == 0) "Spéciaux" else "Saison $s", maxLines = 1) }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text("ÉPISODES", fontSize = 11.sp, color = Color(0xFF8B90A3))
-                }
-            }
-            if (item.sid != null) {
-                items(shown) { e ->
-                    val sv = res.getLong("pos:" + e.url, 0L)
-                    Text(
-                        "E${e.num} — ${e.title}" + if (sv > 5000) "   ⏵ ${fmt(sv)}" else "",
-                        Modifier.fillMaxWidth().padding(vertical = 2.dp).tv().clickable { onEpisode(eps, eps.indexOf(e)) }.padding(12.dp),
-                        fontSize = 14.sp
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun Home(
-    d: Data, hs: HomeState, ex: Player, res: SharedPreferences, castOk: Boolean,
-    onLive: (String) -> Unit, onVod: (String) -> Unit, onEpisode: (List<Ep>, Int, String) -> Unit,
-    onStop: () -> Unit, out: () -> Unit
-) {
-    val ctx = LocalContext.current
-    val tv = remember { isTv(ctx) }
-    val notes = remember { ctx.getSharedPreferences("notes", 0) }
-    val histPrefs = remember { ctx.getSharedPreferences("history", 0) }
-    var histTick by remember { mutableIntStateOf(0) }
-    val pill = RoundedCornerShape(50)
-    val gold = Color(0xFFFFC107)
-    val sc = rememberCoroutineScope()
-    val tab = hs.tab
-    val list = remember(tab, hs.cat, hs.q, hs.sort, hs.detail) {
-        if (tab > 2) emptyList<Item>() else {
-            val base = d.items[tab].filter { (hs.cat.isEmpty() || it.c == hs.cat) && (hs.q.isEmpty() || it.n.contains(hs.q, true)) }
-            when (hs.sort) {
-                1 -> base.sortedByDescending { it.rating }
-                2 -> base.sortedByDescending { notes.getInt("n:" + it.n, 0) }
-                3 -> base.sortedByDescending { it.added }
-                else -> base
-            }
-        }
-    }
-    val names = listOf("Direct", "Films", "Séries", "Récents")
-    val labels = listOf("📺 Direct", "🎬 Films", "🍿 Séries", "⏯ Récents")
-    val sortNames = listOf("Par défaut", "Meilleure note", "Mes notes", "Ajouts récents")
-    val fs = if (tv) 16 else 13
-
-    fun leave() {
-        if (hs.liveUrl != null) onStop()
-        hs.inSection = false; hs.cat = ""; hs.q = ""
-    }
-    BackHandler(enabled = hs.inSection && hs.detail == null) { leave() }
-
-    val dt = hs.detail
-    if (dt != null) {
