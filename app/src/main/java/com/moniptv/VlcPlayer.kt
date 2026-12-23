@@ -46,12 +46,20 @@ fun VlcPlayer(url: String, startMs: Long, title: String, onBack: () -> Unit) {
     var showUi by remember { mutableStateOf(true) }
     var token by remember { mutableIntStateOf(0) }
     var audioMenu by remember { mutableStateOf(false) }
+    var hw by remember { mutableStateOf(false) }
 
-    DisposableEffect(Unit) {
+    fun load(startAt: Long) {
+        mp.stop()
         val m = Media(lib, Uri.parse(url))
-        if (startMs > 5000) m.addOption(":start-time=${startMs / 1000}")
+        m.setHWDecoderEnabled(hw, false)
+        if (startAt > 5000) m.addOption(":start-time=${startAt / 1000}")
         mp.setMedia(m)
         m.release()
+        mp.play()
+    }
+    fun switchDecode() { val at = mp.time; hw = !hw; load(at) }
+
+    DisposableEffect(Unit) {
         mp.setEventListener(MediaPlayer.EventListener { e ->
             when (e.type) {
                 MediaPlayer.Event.EncounteredError -> err = "Lecture impossible, même avec le moteur intégré."
@@ -59,7 +67,7 @@ fun VlcPlayer(url: String, startMs: Long, title: String, onBack: () -> Unit) {
                 MediaPlayer.Event.Paused -> playing = false
             }
         })
-        mp.play()
+        load(startMs)
         onDispose {
             mp.setEventListener(null)
             mp.stop()
@@ -91,7 +99,8 @@ fun VlcPlayer(url: String, startMs: Long, title: String, onBack: () -> Unit) {
                         if (pending != 0) { seekBy(pending); pending = 0 } else toggle()
                         poke(); true
                     }
-                    Key.DirectionUp, Key.DirectionDown -> { audioMenu = true; true }
+                    Key.DirectionUp -> { audioMenu = true; true }
+                    Key.DirectionDown -> { switchDecode(); poke(); true }
                     Key.MediaPlayPause -> { toggle(); poke(); true }
                     else -> false
                 }
@@ -99,14 +108,23 @@ fun VlcPlayer(url: String, startMs: Long, title: String, onBack: () -> Unit) {
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { poke() }
     ) {
         AndroidView(
-            { c -> VLCVideoLayout(c).also { it.isFocusable = false; mp.attachViews(it, null, false, false) } },
+            { c ->
+                VLCVideoLayout(c).also {
+                    it.isFocusable = false
+                    mp.attachViews(it, null, false, false)
+                    mp.setVideoScale(MediaPlayer.ScaleType.SURFACE_BEST_FIT)
+                }
+            },
             Modifier.fillMaxSize()
         )
         if (showUi || pending != 0 || !playing || err.isNotEmpty()) {
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xB3000000)).padding(16.dp)) {
                 if (err.isNotEmpty()) Text(err, color = Color(0xFFFF6B6B), fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 if (title.isNotEmpty()) Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Text("Moteur intégré (VLC)", color = Color(0xFF8B90A3), fontSize = 12.sp)
+                Text(
+                    "Moteur intégré · décodage " + (if (hw) "matériel" else "logiciel"),
+                    color = Color(0xFF8B90A3), fontSize = 12.sp
+                )
                 if (seekable) {
                     LinearProgressIndicator(progress = { (pos.toFloat() / len).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                     val target = (pos + pending * 1000L).coerceIn(0L, len)
@@ -121,8 +139,9 @@ fun VlcPlayer(url: String, startMs: Long, title: String, onBack: () -> Unit) {
                     TextButton({ toggle(); poke() }) { Text(if (playing) "⏸" else "▶", color = Color.White) }
                     if (seekable) TextButton({ seekBy(30); poke() }) { Text("+30 s", color = Color.White) }
                     TextButton({ audioMenu = true }) { Text("Audio", color = Color.White) }
+                    TextButton({ switchDecode(); poke() }) { Text("Décodage : " + (if (hw) "matériel" else "logiciel"), color = Color.White) }
                 }
-                Text("◀ ▶ ±30 s · OK valider · ▲ Audio", color = Color(0xFF8B90A3), fontSize = 12.sp)
+                Text("◀ ▶ ±30 s · OK valider · ▲ Audio · ▼ Changer de décodage", color = Color(0xFF8B90A3), fontSize = 12.sp)
             }
         }
     }
