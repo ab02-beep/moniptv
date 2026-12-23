@@ -66,6 +66,35 @@ fun FullPlayer(
     onRetry: () -> Unit, onNext: () -> Unit, onPrev: () -> Unit, onTick: () -> Unit, onBack: () -> Unit
 ) {
     val ctx = LocalContext.current
+    var vlcUrl by remember { mutableStateOf<String?>(null) }
+    var vlcStart by remember { mutableLongStateOf(0L) }
+
+    DisposableEffect(Unit) {
+        val a = ctx as? Activity
+        a?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        onDispose { a?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    }
+
+    val u = vlcUrl
+    if (u != null) {
+        VlcPlayer(u, vlcStart, title, onBack)
+    } else {
+        ExoFull(
+            ex, title, hasNext, hasPrev, error, castOk, castName, onRetry, onNext, onPrev, onTick, onBack,
+            onVlc = {
+                vlcUrl = ex.currentMediaItem?.localConfiguration?.uri?.toString()
+                vlcStart = ex.currentPosition
+                if (vlcUrl != null) ex.stop()
+            }
+        )
+    }
+}
+
+@Composable
+fun ExoFull(
+    ex: Player, title: String, hasNext: Boolean, hasPrev: Boolean, error: String, castOk: Boolean, castName: String,
+    onRetry: () -> Unit, onNext: () -> Unit, onPrev: () -> Unit, onTick: () -> Unit, onBack: () -> Unit, onVlc: () -> Unit
+) {
     val fr = remember { FocusRequester() }
     var pending by remember { mutableIntStateOf(0) }
     var showUi by remember { mutableStateOf(true) }
@@ -78,12 +107,8 @@ fun FullPlayer(
     val nextCb by rememberUpdatedState(onNext)
     val tickCb by rememberUpdatedState(onTick)
     val hasNextNow by rememberUpdatedState(hasNext)
+    val canVlc = error.isNotEmpty() && castName.isEmpty()
 
-    DisposableEffect(Unit) {
-        val a = ctx as? Activity
-        a?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        onDispose { a?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
-    }
     DisposableEffect(ex) {
         val l = object : Player.Listener {
             override fun onTracksChanged(t: Tracks) { tracks = t }
@@ -126,7 +151,12 @@ fun FullPlayer(
                         poke(); true
                     }
                     Key.DirectionUp -> { audioMenu = true; true }
-                    Key.DirectionDown -> { if (hasNext) onNext() else audioMenu = true; true }
+                    Key.DirectionDown -> {
+                        if (canVlc) onVlc()
+                        else if (hasNext) onNext()
+                        else audioMenu = true
+                        true
+                    }
                     Key.MediaNext -> { if (hasNext) onNext(); true }
                     Key.MediaPrevious -> { if (hasPrev) onPrev(); true }
                     Key.MediaPlayPause -> { toggle(); poke(); true }
@@ -150,6 +180,7 @@ fun FullPlayer(
                 if (error.isNotEmpty()) {
                     Text(error, color = Color(0xFFFF6B6B), fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     TextButton({ onRetry() }) { Text("↻ Réessayer  (OK)", color = Color.White) }
+                    if (canVlc) TextButton({ onVlc() }) { Text("▶ Moteur intégré  (touche ▼)", color = Color.White) }
                 }
                 if (title.isNotEmpty()) Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 if (seekable) {
